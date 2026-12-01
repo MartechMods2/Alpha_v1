@@ -36,7 +36,6 @@
     "@napi-rs/canvas": "^1.1.1",
     "awesome-phonenumber": "^5.11.0",
     "axios": "^1.21.1",
-    "@whiskeysockets/baileys": "7.0.0",
     "baileys": "7.0.0-rc14",
     "body-parser": "^2.4.0",
     "cheerio": "^1.2.0",
