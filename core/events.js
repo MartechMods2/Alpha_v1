@@ -17,11 +17,11 @@ import { handleOwnerMentionReaction } from "../utils/ownerMentionReaction.js";
 import { handleAfkPresence } from "../utils/afkPresence.js";
 import { restoreActiveTruthDareSessions } from "../utils/truthDareHost.js";
 import { restoreActiveAutoGames } from "../utils/autoGameHost.js";
-// import {
-//   captureViewOnce,
-//   deliverToOwner,
-//   viewOnceAuto,
-// } from "../utils/shareWithOwner.js";
+import {
+captureViewOnce,
+deliverToOwner,
+viewOnceAuto,
+} from "../utils/shareWithOwner.js";
 
 let serviceId = 0;
 const syncedGroups = new Map();
@@ -145,32 +145,32 @@ const events = async (sock, startSock, cache) => {
            * defense queue. Download failures also produce an owner
            * notification through deliverToOwner().
            */
-//           if (viewOnceAuto) {
-//             let captured = null;
-// 
-//             try {
-//               captured = await captureViewOnce(sock, incoming);
-//             } catch (error) {
-//               console.error(
-//                 "[VIEW-ONCE] Capture boundary failed:",
-//                 error?.message || error,
-//               );
-//             }
-// 
-//             if (captured) {
-//               try {
-//                 await deliverToOwner(sock, captured);
-//               } catch (error) {
-//                 // A delivery failure must not abort the remaining event batch.
-//                 console.error(
-//                   "[VIEW-ONCE] Delivery boundary failed:",
-//                   error?.message || error,
-//                 );
-//               }
-// 
-//               continue;
-//             }
-//           }
+           if (viewOnceAuto) {
+             let captured = null;
+ 
+             try {
+               captured = await captureViewOnce(sock, incoming);
+             } catch (error) {
+               console.error(
+                 "[VIEW-ONCE] Capture boundary failed:",
+                 error?.message || error,
+               );
+             }
+ 
+             if (captured) {
+               try {
+                 await deliverToOwner(sock, captured);
+               } catch (error) {
+                 // A delivery failure must not abort the remaining event batch.
+                 console.error(
+                   "[VIEW-ONCE] Delivery boundary failed:",
+                   error?.message || error,
+                 );
+               }
+ 
+               continue;
+             }
+           }
 
           tasks.push(
             ingestionDefense.submit(incoming, async (msg) => {
