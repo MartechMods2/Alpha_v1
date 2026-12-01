@@ -10,6 +10,7 @@ const rewardGroupText = createGroupTextRewards({ engine: aura, store: auraStore,
 import { boundedGroupMetadata } from "../utils/groupMetadataDefense.js";
 import { validateMessage } from "../utils/ingestionDefense.js";
 import { maybeContextSticker } from "../utils/contextualStickers.js";
+import { voiceReply } from "../utils/voiceReply.js";
 import { premiumReply } from "../utils/premiumReplies.js";
 import { getSafeSettings as getPresentationSettings } from "../db/safePackData.js";
 import { isInternalDiagnosticReply } from "../utils/alphaErrorReporter.js";
@@ -133,7 +134,7 @@ const getCommand = async (sock, msg, cache) => {
 				if (!sock?.user || !msg?.message || !msg?.key?.remoteJid) return;
 
 				const mediaTypes = ["sticker", "image", "audio", "video", "document"];
-				const messageType = Object.keys(msgObj)[0];
+				let messageType = Object.keys(msgObj)[0];
 				const isGroupChat = to.endsWith("@g.us");
 
 				if (mediaTypes.includes(messageType)) {
@@ -148,10 +149,15 @@ const getCommand = async (sock, msg, cache) => {
 				}
 
 				if (typeof msgObj.text === "string") {
-					const presentation = to.endsWith("@g.us")
-						? await getPresentationSettings(to).catch(() => null)
+					const presentation = await getPresentationSettings(to).catch(() => null);
+					const ordinaryReply = Object.keys(msgObj).every(key => key === "text");
+					const audio = presentation?.voiceMode && ordinaryReply
+						? await voiceReply(msgObj.text)
 						: null;
-					if (presentation?.replyDesign !== "plain") {
+					if (audio) {
+						msgObj = { audio, mimetype: "audio/ogg; codecs=opus", ptt: true };
+						messageType = "audio";
+					} else if (presentation?.replyDesign !== "plain") {
 						msgObj = { ...msgObj, text: premiumReply(msgObj.text) };
 					}
 				}
