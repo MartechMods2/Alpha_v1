@@ -204,17 +204,12 @@ function handleNewSock(sock) {
 
 		if (qr) {
 			botConnected = false;
-			// QR credentials must not be exposed on the public landing page. The
-			// protected dashboard and one-time phone-pair invitations are preferred.
-			if (String(process.env.PUBLIC_QR_ENABLED || "false").toLowerCase() === "true") {
-				lastQR = qr;
-				clearTimeout(lastQRTimer);
-				lastQRTimer = setTimeout(() => { lastQR = null; }, 60_000);
-				broadcast({ type: "qr", qr });
-			} else {
-				lastQR = null;
-				broadcast({ type: "status", status: "awaiting_secure_pairing" });
-			}
+			// This WebSocket is available only to authenticated dashboard sessions;
+			// keep the short-lived WhatsApp QR private to those connected admins.
+			lastQR = qr;
+			clearTimeout(lastQRTimer);
+			lastQRTimer = setTimeout(() => { lastQR = null; }, 60_000);
+			broadcast({ type: "qr", qr });
 		}
 
 		if (isOnline || connection === "open") {
