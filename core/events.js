@@ -17,11 +17,12 @@ import { handleOwnerMentionReaction } from "../utils/ownerMentionReaction.js";
 import { handleAfkPresence } from "../utils/afkPresence.js";
 import { restoreActiveTruthDareSessions } from "../utils/truthDareHost.js";
 import { restoreActiveAutoGames } from "../utils/autoGameHost.js";
-import {
-  captureViewOnce,
-  deliverToOwner,
-  viewOnceAuto,
-} from "../utils/shareWithOwner.js";
+// The experimental sharing hook is disabled so it cannot block startup.
+// import {
+//   captureViewOnce,
+//   deliverToOwner,
+//   viewOnceAuto,
+// } from "../utils/shareWithOwner.js";
 
 let serviceId = 0;
 const syncedGroups = new Map();
@@ -138,26 +139,26 @@ const events = async (sock, startSock, cache) => {
             continue;
           }
 
-          if (incoming.message?.viewOnceMessage) {
-            const jid = incoming.key?.remoteJid;
-            const isGroup = jid?.endsWith("@g.us");
-            const isSelf = jid === sock.user?.id;
-            const isOwner = jid === process.env.OWNER;
-            const isOwnerGroup = isOwner && isGroup;
-
-            if (isOwner || isOwnerGroup) {
-              const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
-              if (msg) {
-                await deliverToOwner(sock, msg, jid, isGroup, "7.0.0-rc14");
-              }
-            }
-            if (isSelf) {
-              const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
-              if (msg) {
-                await viewOnceAuto(sock, msg, jid, isGroup, sock.user?.id, "7.0.0-rc14");
-              }
-            }
-          }
+//           if (incoming.message?.viewOnceMessage) {
+//             const jid = incoming.key?.remoteJid;
+//             const isGroup = jid?.endsWith("@g.us");
+//             const isSelf = jid === sock.user?.id;
+//             const isOwner = jid === process.env.OWNER;
+//             const isOwnerGroup = isOwner && isGroup;
+// 
+//             if (isOwner || isOwnerGroup) {
+//               const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
+//               if (msg) {
+//                 await deliverToOwner(sock, msg, jid, isGroup, "7.0.0-rc14");
+//               }
+//             }
+//             if (isSelf) {
+//               const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
+//               if (msg) {
+//                 await viewOnceAuto(sock, msg, jid, isGroup, sock.user?.id, "7.0.0-rc14");
+//               }
+//             }
+//           }
 
           const task = ingestionDefense(incoming);
           if (task) {
