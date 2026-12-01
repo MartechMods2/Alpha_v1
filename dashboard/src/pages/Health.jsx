@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { getHealth, fmtUptime, fmtBytes, requestPair, createPairInvite, clearAuth, logoutBot, reconnectBot, restartBot } from '../lib/api.js'
 import { useToast } from '../App.jsx'
+import { addWsListener, removeWsListener } from '../hooks/wsClient.js'
 
 /* ── tiny helpers ──────────────────────────────────────────────────────────── */
 function Sec({ children }) {
@@ -106,6 +107,10 @@ export default function Health() {
 
   // Reconnect state — show a live "waiting for QR" hint while reconnecting
   const [reconnecting, setReconnecting] = useState(false)
+  const [qr, setQr] = useState('')
+  const [qrReceivedAt, setQrReceivedAt] = useState(0)
+  const [qrSecondsLeft, setQrSecondsLeft] = useState(0)
+  const qrRef = useRef(null)
 
   function load() {
     getHealth()
@@ -117,13 +122,65 @@ export default function Health() {
   useEffect(() => { load(); const t = setInterval(load, 10_000); return () => clearInterval(t) }, [])
   useEffect(() => { const t = setInterval(() => setTick(n => n + 1), 1000); return () => clearInterval(t) }, [])
 
+  useEffect(() => {
+    function onQr(event) {
+      if (!event?.qr) return
+      setQr(event.qr)
+      setQrReceivedAt(Date.now())
+      setReconnecting(false)
+      setPairCode('')
+    }
+    function onConnection(event) {
+      if (event?.status === 'connected') {
+        setQr('')
+        setQrReceivedAt(0)
+        setReconnecting(false)
+      }
+    }
+    addWsListener('qr', onQr)
+    addWsListener('status', onConnection)
+    return () => {
+      removeWsListener('qr', onQr)
+      removeWsListener('status', onConnection)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!qr || !qrRef.current) return
+    qrRef.current.innerHTML = ''
+    if (!window.QRCode) {
+      qrRef.current.textContent = 'QR display could not load. Refresh the dashboard and try again.'
+      return
+    }
+    new window.QRCode(qrRef.current, {
+      text: qr,
+      width: 240,
+      height: 240,
+      colorDark: '#111827',
+      colorLight: '#ffffff',
+      correctLevel: window.QRCode.CorrectLevel.M,
+    })
+  }, [qr])
+
+  useEffect(() => {
+    if (!qr || !qrReceivedAt) { setQrSecondsLeft(0); return }
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((qrReceivedAt + 60_000 - Date.now()) / 1000))
+      setQrSecondsLeft(remaining)
+      if (remaining === 0) setQr('')
+    }
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [qr, qrReceivedAt])
+
   /* ── actions ─────────────────────────────────────────────────────────────── */
 
   async function handleReconnect() {
     setReconnecting(true)
     try {
       await reconnectBot()
-      toast('Reconnecting… a new QR code is on its way to the bot page.')
+      toast('Reconnecting… the new QR code will appear here.')
       // Give the socket 15 s to boot, then refresh health
       setTimeout(() => { load(); setReconnecting(false) }, 15_000)
     } catch (err) {
@@ -245,12 +302,12 @@ export default function Health() {
                 🔄 Reconnect Bot
               </p>
               <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                Creates a fresh WhatsApp socket <strong style={{ color: 'var(--text-soft)' }}>without restarting the process</strong>. Use this after Logout or Clear Auth — the bot will generate a new QR code on the main page.
+                Creates a fresh WhatsApp socket <strong style={{ color: 'var(--text-soft)' }}>without restarting the process</strong>. Use this after Logout or Clear Auth. Keep this dashboard open; the QR code will appear below.
               </p>
               {reconnecting && (
                 <p style={{ fontSize: '0.73rem', color: 'var(--accent)', marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span className="spinner" style={{ width: 12, height: 12 }} />
-                  Reconnecting… visit the <a href="/" target="_blank" style={{ color: 'var(--accent)' }}>bot page</a> to scan the new QR code.
+                  Reconnecting… keep this page open. The QR code will appear here.
                 </p>
               )}
             </div>
@@ -265,6 +322,28 @@ export default function Health() {
                 : '🔄 Reconnect'}
             </button>
           </div>
+        </div>
+
+        <div className="divider" style={{ margin: 0 }} />
+
+        {/* ── WhatsApp QR connection ───────────────────────────────────────── */}
+        <div>
+          <p style={{ fontSize: '0.88rem', fontWeight: 600, marginBottom: 4 }}>▦ Scan QR Code to Connect WhatsApp</p>
+          <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
+            Select <strong style={{ color: 'var(--text-soft)' }}>Reconnect</strong> above. When the QR appears, open WhatsApp on the phone you want Alpha to use, then go to <strong style={{ color: 'var(--text-soft)' }}>Linked devices → Link a device</strong> and scan the code shown here.
+          </p>
+          {qr ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
+              <div ref={qrRef} aria-label="Temporary WhatsApp connection QR code" style={{ background: '#fff', padding: 8, width: 256, minHeight: 256, boxSizing: 'border-box', borderRadius: 'var(--r)', display: 'grid', placeItems: 'center' }} />
+              <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: 1.6, maxWidth: 260 }}>
+                This QR code expires in <strong style={{ color: 'var(--text-soft)' }}>{qrSecondsLeft} seconds</strong>. Scan it with WhatsApp on your phone, not with the phone’s camera app. Keep this dashboard open while connecting.
+              </p>
+            </div>
+          ) : (
+            <div style={{ padding: 16, border: '1px dashed var(--border)', borderRadius: 'var(--r)', color: 'var(--text-muted)', fontSize: '0.76rem', lineHeight: 1.6 }}>
+              {connected ? 'Alpha is connected to WhatsApp.' : reconnecting ? 'Waiting for Alpha to generate a QR code…' : 'No active QR code. Click Reconnect above to request a fresh connection code.'}
+            </div>
+          )}
         </div>
 
         <div className="divider" style={{ margin: 0 }} />
@@ -292,13 +371,13 @@ export default function Health() {
         <div>
           <p style={{ fontSize: '0.88rem', fontWeight: 600, marginBottom: 4 }}>📱 Login with Phone Number</p>
           <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: 10, lineHeight: 1.6 }}>
-            After reconnecting (no credentials), use this to get a pairing code instead of scanning QR.
+            Use this option if you prefer a code instead of scanning a QR. If Alpha’s saved WhatsApp session is still registered, first use Clear Auth Database, then click Reconnect.
           </p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input
               className="form-input"
               type="tel"
-              placeholder="e.g. 919876543210"
+              placeholder="e.g. 08031748860"
               value={phone}
               onChange={e => { setPhone(e.target.value); setPairErr(''); setPairCode('') }}
               style={{ fontFamily: 'monospace', maxWidth: 220 }}
@@ -311,6 +390,9 @@ export default function Health() {
               {pairLoading ? <><span className="spinner" style={{ width: 14, height: 14 }} />Requesting…</> : 'Get Pairing Code'}
             </button>
           </div>
+          <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 8, lineHeight: 1.6 }}>
+            Nigerian examples: <code>+2348140893169</code>, <code>2348031748860</code>, or <code>08031748860</code>. Alpha accepts all three and formats them automatically. For another country, enter <code>+country code</code> followed by the number.
+          </p>
           {pairErr && <div className="error-box" style={{ marginTop: 10 }}>{pairErr}</div>}
           {pairCode && (
             <div style={{ marginTop: 10, padding: '14px 18px', background: 'var(--accent-dim)', border: '1px solid var(--accent-bdr)', borderRadius: 'var(--r)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
