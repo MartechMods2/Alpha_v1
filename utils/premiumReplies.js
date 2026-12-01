@@ -4,7 +4,7 @@ export function premiumReply(text) {
   if (
     !value ||
     /^\s*╭/.test(value) ||
-    /^(?:✦  \*ALPHA\*  ✦|✦ ──────────)\n/.test(value) ||
+    /^(?:✦  \*ALPHA\*  ✦|🤖 \*ALPHA\*|✦ ──────────)\n/.test(value) ||
     value.includes("```") ||
     value.length > 12000
   )
@@ -23,7 +23,7 @@ export function premiumReply(text) {
   if (!body || lines[0]?.length > 100 || /^https?:|^[{[]/.test(lines[0]))
     return body || value;
   // Decorative headings only: keep body text, links and commands copyable.
-  const heading = /\balpha\b/i.test(lines[0]) ? "✦ ──────────" : "✦  *ALPHA*  ✦\n────────────";
+  const heading = /\balpha\b/i.test(lines[0]) ? "✦ ──────────" : "🤖 *ALPHA*\n────────────";
   return `${heading}\n\n${body}\n\n✧ ──────────`;
 }
 export const normalizeWords = (value) =>

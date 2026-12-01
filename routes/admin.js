@@ -28,7 +28,7 @@ import {
 	stickerVault,
 } from "../db/mediaData.js";
 import { getGroupTools, groupTools } from "../db/groupTools.js";
-import { safePackItems, safePackSettings, listQueueFailures } from "../db/safePackData.js";
+import { safePackItems, safePackSettings, listQueueFailures, getSafeSettings, updateSafeSettings } from "../db/safePackData.js";
 import { getAiRuntimeStatus } from "../utils/safeAi.js";
 import { getBackupStatus } from "../utils/backupManager.js";
 import { objectStorageConfigured } from "../utils/objectStorage.js";
@@ -573,6 +573,34 @@ router.patch("/api/admin/groups/:jid", requireAdmin, async (req, res) => {
 		res.json({ ok: true });
 	} catch (err) {
 		res.status(500).json({ error: err.message });
+	}
+});
+
+router.get("/api/admin/groups/:jid/word-filter", requireAdmin, async (req, res) => {
+	try {
+		const settings = await getSafeSettings(req.params.jid);
+		res.json({ phrases: settings.blockedPhrases, enabled: settings.wordFilterEnabled });
+	} catch {
+		res.status(500).json({ error: "Could not load the word filter." });
+	}
+});
+
+router.patch("/api/admin/groups/:jid/word-filter", requireAdmin, async (req, res) => {
+	const value = req.body?.text;
+	if (typeof value !== "string" || value.length > 12_000) {
+		return res.status(400).json({ error: "Enter at most 12,000 characters." });
+	}
+	const phrases = [...new Set(value.split(/[,\r\n]+/).map(term => term.trim().normalize("NFKC").toLowerCase()).filter(Boolean))];
+	if (phrases.length > 200 || phrases.some(term => term.length > 100)) {
+		return res.status(400).json({ error: "Use up to 200 entries, each at most 100 characters." });
+	}
+	try {
+		const result = await group.findOne({ _id: req.params.jid }, { projection: { _id: 1 } });
+		if (!result) return res.status(404).json({ error: "Group not found." });
+		await updateSafeSettings(req.params.jid, { blockedPhrases: phrases, wordFilterEnabled: phrases.length > 0 });
+		res.json({ phrases, enabled: phrases.length > 0 });
+	} catch {
+		res.status(500).json({ error: "Could not save the word filter." });
 	}
 });
 

@@ -18,9 +18,29 @@ const messageCache = new NodeCache({
 });
 
 let authStateCleanup = null;
+let protocolVersion = [2, 3000, 1056491763];
+let refreshProtocol = false;
+let nextProtocolCheck = 0;
 
 const socket = async () => {
-	// Keep the WhatsApp Web handshake version aligned with upstream Baileys.
+	if (refreshProtocol && Date.now() >= nextProtocolCheck) {
+		nextProtocolCheck = Date.now() + 5 * 60_000;
+		try {
+			const response = await fetch("https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts", {
+				signal: AbortSignal.timeout(4000),
+				redirect: "error",
+			});
+			if (!response.ok) throw new Error("Version source unavailable");
+			const match = (await response.text()).match(/^const version = \[2,\s*3000,\s*(\d{1,10})\]/m);
+			const revision = Number(match?.[1]);
+			if (Number.isSafeInteger(revision) && revision > protocolVersion[2]) {
+				protocolVersion = [2, 3000, revision];
+				console.info("[CONNECTION] Applied newer WhatsApp handshake version.");
+			}
+		} catch {
+			console.warn("[CONNECTION] Version check unavailable; retaining current handshake version.");
+		}
+	}
 
 	// Cleanup previous auth state if exists (prevents memory leak on reconnect)
 	if (authStateCleanup) {
@@ -42,7 +62,7 @@ const socket = async () => {
 	const socketStartTime = Date.now();
 
 	const sock = makeWASocket({
-		version: [2, 3000, 1056491763],
+		version: protocolVersion,
 		logger,
 		auth: {
 			creds: state.creds,
@@ -146,6 +166,7 @@ const socket = async () => {
 	sock.ev.on("connection.update", (update) => {
 		if (update.lastDisconnect?.error) {
 			const error = update.lastDisconnect.error;
+			if (error.output?.statusCode === 405) refreshProtocol = true;
 			console.log("[CONNECTION] Transport error observed.");
 
 			// Clear caches on connection issues

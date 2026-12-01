@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
-import { exportGroupConfig, getGroups, importGroupConfig, updateGroup, getGroupChatHistory } from '../lib/api.js'
+import { api, exportGroupConfig, getGroups, importGroupConfig, updateGroup, getGroupChatHistory } from '../lib/api.js'
 import { useToast } from '../App.jsx'
 
 const SORTS = [
@@ -180,6 +180,52 @@ function ChatHistoryModal({ grp, onClose }) {
   )
 }
 
+function WordFilter({ jid }) {
+  const toast = useToast()
+  const [text, setText] = useState('')
+  const [state, setState] = useState('idle')
+  const path = `/api/admin/groups/${encodeURIComponent(jid)}/word-filter`
+
+  async function open(event) {
+    if (!event.currentTarget.open || !['idle', 'error'].includes(state)) return
+    setState('loading')
+    try {
+      const result = await api.get(path)
+      setText((result.phrases || []).join('\n'))
+      setState('ready')
+    } catch (error) {
+      setState('error')
+      toast(error.message, false)
+    }
+  }
+
+  async function save(event) {
+    event.preventDefault()
+    setState('saving')
+    try {
+      const result = await api.patch(path, { text })
+      setText(result.phrases.join('\n'))
+      toast(result.enabled ? 'Word filter saved.' : 'Word filter turned off.')
+    } catch (error) {
+      toast(error.message, false)
+    } finally {
+      setState('ready')
+    }
+  }
+
+  return <details onToggle={open}>
+    <summary>Word filter</summary>
+    <form onSubmit={save}>
+      <label>Blocked words and phrases
+        <textarea className="form-input" rows={5} maxLength={12000} value={text}
+          disabled={state !== 'ready'} onChange={event => setText(event.target.value)} />
+      </label>
+      <p>Enter one word or phrase per line, up to 200 entries. An empty list turns the filter off. Members receive one warning per violation, up to five.</p>
+      <button type="submit" className="btn-sm" disabled={state !== 'ready'}>{state === 'saving' ? 'Saving…' : 'Save word filter'}</button>
+    </form>
+  </details>
+}
+
 function GroupCard({ grp, onUpdate, onAddBlock, onRemoveBlock }) {
   const toast = useToast()
   const addRef = useRef()
@@ -246,6 +292,8 @@ function GroupCard({ grp, onUpdate, onAddBlock, onRemoveBlock }) {
             </div>
           ))}
         </div>
+
+        <WordFilter jid={grp._id} />
 
         <div className="blocked-section">
           <p className="blocked-label">Blocked Commands <span className="count">{(grp.cmdBlocked || []).length}</span></p>

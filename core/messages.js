@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { BoundedTtlMap } from "../utils/boundedTtlMap.js";
+import { groupTagAll } from "../commands/group/admins/tagall.js";
 import { handlePassiveCommunityMessage } from "../utils/passiveCommunity.js";
 import { aura, auraStore } from "../db/auraData.js";
 import { auraIdentity, withAuraSenderAliases } from "../utils/aura/identity.js";
@@ -79,7 +82,8 @@ const botNumber = [
 ];
 // ─────────────────────────────────────────────────────────────────
 
-const tagStickerCooldowns = new Map();
+const tagStickerCooldowns = new BoundedTtlMap({ max: 1000, ttl: 60_000 });
+const ownerStickerCooldowns = new BoundedTtlMap({ max: 1000, ttl: 60_000 });
 const ALPHA_MENTION_COOLDOWN_MS = 20_000;
 
 // Cached tag sticker - loaded once at startup
@@ -371,7 +375,16 @@ const getCommand = async (sock, msg, cache) => {
 		}
 		// Unknown service messages have now passed moderation and need no command processing.
 		if (!types.includes(type)) return;
-		if (!isCmd && type === "stickerMessage") return;
+		if (!isCmd && type === "stickerMessage") {
+			const digest = m.stickerMessage?.fileSha256;
+			if (isGroup && isOwner && groupData?.isBotOn === true && digest instanceof Uint8Array &&
+				Buffer.from(digest).equals(createHash("sha256").update(await getTagSticker()).digest()) &&
+				!ownerStickerCooldowns.get(from)) {
+				ownerStickerCooldowns.set(from, true);
+				await groupTagAll(sock, msg, from, [], { sendMessageWTyping });
+			}
+			return;
+		}
 
 		// Determine media type field for counting
 		const mediaTypeField =

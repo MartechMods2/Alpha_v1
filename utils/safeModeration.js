@@ -2,7 +2,7 @@ import { BoundedTtlMap } from "./boundedTtlMap.js";
 import { enforceConfirmedBot, botRemovalNotice } from "./antiBotEnforcement.js";
 import {isSameGroupUser} from "./groupParticipants.js";
 import {containsBannedPhrase} from "./premiumReplies.js";
-import { getSafeSettings, updateSafeSettings, recordSafeAudit, createSafeItem, listSafeItems } from "../db/safePackData.js";
+import { getSafeSettings, updateSafeSettings, recordSafeAudit, createSafeItem, listSafeItems, recordWordFilterStrike } from "../db/safePackData.js";
 import { isProtectedGroupMember } from "./moderation.js";
 import { moderationCircuitStatus } from "./moderationCircuit.js";
 import { deleteModerationMessage, deletionNotice } from "./moderationDelete.js";
@@ -62,7 +62,19 @@ export const handleSafeModerationMessage = async ({ sock, msg, groupJid, senderJ
 	if (settings.wordFilterEnabled && body) {
 		const lower = body;
 		const phrase = (settings.blockedPhrases || []).find((item) => containsBannedPhrase(lower,item));
-		if (phrase) return violation("word-filter", "That message contains a blocked phrase.");
+		if (phrase) {
+			const deletion = await deleteModerationMessage({ sock, msg, groupJid, memberJid: senderJid, groupMetadata, botJids, isBotAdmin });
+			if (deletion.status === "protected") return { handled: false };
+			const count = await recordWordFilterStrike(groupJid, senderJid);
+			if (count) {
+				const final = count === 5 ? "\nAn admin can review any further violations." : "";
+				await sendMessageWTyping(groupJid, {
+					text: `⚠️ @${senderJid.split("@")[0]} · Word filter warning ${count}/5. Please avoid blocked words or phrases.\n${deletionNotice(deletion)}${final}`,
+					mentions: [senderJid],
+				}).catch(() => {});
+			}
+			return { handled: true, deleted: deletion.deleted, deletionStatus: deletion.status };
+		}
 	}
 	if (settings.mentionLimit > 0 && mentionCount(msg) > settings.mentionLimit) return violation("mention-limit", `Maximum ${settings.mentionLimit} mentions per message.`);
 

@@ -2,6 +2,17 @@ import { randomUUID } from "node:crypto";
 import mdClient from "./client.js";
 
 const database = mdClient.db("MyBotDataDB");
+const wordFilterStrikes = database.collection("WordFilterStrikes");
+
+export async function recordWordFilterStrike(groupJid, memberJid) {
+	const row = await wordFilterStrikes.findOneAndUpdate(
+		{ _id: `${groupJid}:${memberJid}` },
+		[{ $set: { count: { $min: [5, { $add: [{ $ifNull: ["$count", 0] }, 1] }] } } }],
+		{ upsert: true, returnDocument: "before" },
+	);
+	return (row?.count || 0) < 5 ? (row?.count || 0) + 1 : null;
+}
+
 export const safePackSettings = database.collection("SafePackSettings");
 export const safePackItems = database.collection("SafePackItems");
 export const safePackWallets = database.collection("SafePackWallets");

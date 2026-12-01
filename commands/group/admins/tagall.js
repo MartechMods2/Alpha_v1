@@ -1,6 +1,6 @@
 import { mentionIds } from "../../../utils/premiumReplies.js";
 import { extractPhoneNumber } from "../../../utils/lid.js";
-const handler = async (sock, msg, from, args, info) => {
+export const groupTagAll = async (sock, msg, from, args, info) => {
   const metadata = await sock.groupMetadata(from);
   const mentions = mentionIds(metadata);
   const list = args[0] === "list";
@@ -28,5 +28,5 @@ export default () => ({
   cmd: ["tagall"],
   desc: "Mention every member compactly; use list for visible mentions",
   usage: "tagall <message> | tagall list <message>",
-  handler,
+  handler: groupTagAll,
 });

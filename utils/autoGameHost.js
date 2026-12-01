@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { recordGameResult } from "../db/gameData.js";
 import { saveAutoGame, readAutoGame, listAutoGames, deleteAutoGame } from "../db/autoGameData.js";
 import { createGameRound, isCorrectGameAnswer, gameCategories } from "./gameEngine.js";
@@ -62,6 +63,11 @@ const arm = (sock, session, delay, work) => {
   session.timerToken = token;
   session.timer = setTimeout(() => lock(session.groupJid, async () => {
     if (sessions.get(session.groupJid) !== session || session.timerToken !== token) return;
+    if ((getSock() || sock).alphaConnected === false) {
+      if (session.phase === "answer") session.phase = "delivery";
+      arm(sock, session, 15_000, () => advance(sock, session));
+      return;
+    }
     try { await work(); }
     catch (error) {
       console.warn("[AUTO_GAME] timer failed:", error.message);
@@ -176,6 +182,7 @@ async function closeLobby(sock, session) {
     if (!poll) throw new Error("Lobby vote snapshot is unavailable");
     for (const vote of [...(poll.votes || [])].sort((a, b) => new Date(a.votedAt || 0) - new Date(b.votedAt || 0))) {
       if (vote.option === JOIN) join(session, vote.voterJid);
+  else if (vote.option && vote.option !== SKIP) return;
       else if (vote.option === SKIP || !vote.option) session.players = session.players.filter(player => !same(session, vote.voterJid, player));
     }
   }
@@ -204,7 +211,7 @@ export const restoreAutoGame = async ({ sock, groupJid }) => {
   return session;
 };
 export const restoreActiveAutoGames = async ({ sock }) => {
-  for (const row of await listAutoGames()) await lock(row.groupJid, () => restoreAutoGame({ sock, groupJid: row.groupJid })).catch(error => console.warn("[AUTO_GAME] recovery failed:", error.message));
+  for await (const row of listAutoGames()) await lock(row.groupJid, () => restoreAutoGame({ sock, groupJid: row.groupJid })).catch(error => console.warn("[AUTO_GAME] recovery failed:", error.message));
 };
 
 onPollVote("auto-game-lobby", (poll, vote) => lock(poll.groupJid, async () => {
@@ -218,8 +225,9 @@ onPollVote("auto-game-lobby", (poll, vote) => lock(poll.groupJid, async () => {
 export const startAutoGame = ({ sock, groupJid, senderJid, name, args = [], metadata }) => lock(groupJid, async () => {
   if (await restoreAutoGame({ sock, groupJid })) return "🎮 A hosted game is already active. Use `$game status` or `$game stop`.";
   const { rounds, lobbyMs, rest } = parseHostedOptions(args, { rounds: 2, lobbyMs: 60_000 });
-  const game = rest[0] || "trivia";
-  if (!AUTO_GAMES.includes(game)) return `🎮 Choose a hosted game: ${AUTO_GAMES.join(", ")}.`;
+  const choice = rest[0] || "trivia";
+  const game = choice === "random" ? AUTO_GAMES[randomInt(AUTO_GAMES.length)] : choice;
+  if (!AUTO_GAMES.includes(game)) return `🎮 Choose a hosted game: ${AUTO_GAMES.join(", ")}, or random.`;
   const option = game === "trivia" && gameCategories.includes(rest[1]) ? rest[1] : "general";
   const session = { id: `${Date.now()}:${Math.random().toString(36).slice(2)}`, groupJid, metadata: metadata || await sock.groupMetadata(groupJid),
     status: "lobby", phase: "lobby", game, option, rounds, lobbyMs, round: 1, index: 0, players: [], order: [], startedBy: senderJid,
