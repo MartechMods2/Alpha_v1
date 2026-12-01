@@ -128,13 +128,17 @@ export default function Health() {
       setQr(event.qr)
       setQrReceivedAt(Date.now())
       setReconnecting(false)
-      setPairCode('')
     }
     function onConnection(event) {
       if (event?.status === 'connected') {
         setQr('')
         setQrReceivedAt(0)
         setReconnecting(false)
+        setPairCode('')
+        load()
+      } else if (event?.status === 'disconnected') {
+        setQr('')
+        setQrReceivedAt(0)
       }
     }
     addWsListener('qr', onQr)
@@ -160,7 +164,7 @@ export default function Health() {
       colorLight: '#ffffff',
       correctLevel: window.QRCode.CorrectLevel.M,
     })
-  }, [qr])
+  }, [qr, loading, error])
 
   useEffect(() => {
     if (!qr || !qrReceivedAt) { setQrSecondsLeft(0); return }
@@ -178,6 +182,8 @@ export default function Health() {
 
   async function handleReconnect() {
     setReconnecting(true)
+    setQr('')
+    setPairCode('')
     try {
       await reconnectBot()
       toast('Reconnecting… the new QR code will appear here.')
