@@ -24,14 +24,14 @@ test('receipt command checks group, admin and quoted message ownership',async()=
  f.info.extendedMessageOriginal.participant='999@s.whatsapp.net';f.info.extendedMessageOriginal.remoteJid='other@g.us';await receiptReport(f.sock,{},group,[],f.info);assert.match(f.sent.at(-1).text,/this group/);
 });
 test('unknown is never represented as unread and reports do not tag recipients',async()=>{
- const f=setup(),t=createReceiptTracker();await receiptReport(f.sock,{},group,[],f.info,t);assert.match(f.sent.at(-1).text,/does not mean nobody read/);
- t.record([update(),update('one','456@lid',{receiptTimestamp:99})]);await receiptReport(f.sock,{},group,[],f.info,t);
- const result=f.sent.at(-1);assert.match(result.text,/Read: \*1\*/);assert.match(result.text,/read not recorded: \*1\*/);assert.equal(result.mentions,undefined);
+ const f=setup(),t=createReceiptTracker();await receiptReport(f.sock,{},group,[],f.info,t);assert.match(f.sent.at(-1).text,/^No reader numbers available\.$/);
+ t.record([update('one','2348000000001@s.whatsapp.net'),update('one','2348000000002@s.whatsapp.net',{receiptTimestamp:99})]);await receiptReport(f.sock,{},group,[],f.info,t);
+ const result=f.sent.at(-1);assert.equal(result.text,'+2348000000001');assert.equal(result.mentions,undefined);
 });
 test('pagination bounds report size',async()=>{
- const f=setup(),t=createReceiptTracker();t.record(Array.from({length:25},(_,i)=>update('one',`${100+i}@lid`)));await receiptReport(f.sock,{},group,['1'],f.info,t);assert.match(f.sent.at(-1).text,/Page 1\/2/);assert.equal((f.sent.at(-1).text.match(/✓✓ Read/g)||[]).length,20);
+ const f=setup(),t=createReceiptTracker();t.record(Array.from({length:25},(_,i)=>update('one',`${2348000000100+i}@s.whatsapp.net`)));await receiptReport(f.sock,{},group,['1'],f.info,t);assert.equal(f.sent.at(-1).text.split('\n').length,20);
  await receiptReport(f.sock,{},group,['3'],f.info,t);assert.match(f.sent.at(-1).text,/between 1 and 2/);
 });
 test('phone and LID aliases count the same group member once',async()=>{
- const f=setup(),t=createReceiptTracker();f.info.groupMetadata={participants:[{id:'123@lid',phoneNumber:'456@s.whatsapp.net'}]};t.record([update('one','123@lid'),update('one','456@s.whatsapp.net')]);await receiptReport(f.sock,{},group,[],f.info,t);assert.match(f.sent.at(-1).text,/Read: \*1\*/);
+ const f=setup(),t=createReceiptTracker();f.info.groupMetadata={participants:[{id:'123@lid',phoneNumber:'2348000000003@s.whatsapp.net'}]};t.record([update('one','123@lid'),update('one','2348000000003@s.whatsapp.net')]);await receiptReport(f.sock,{},group,[],f.info,t);assert.equal(f.sent.at(-1).text,'+2348000000003');
 });

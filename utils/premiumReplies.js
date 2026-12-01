@@ -3,6 +3,7 @@ export function premiumReply(text) {
   const value = String(text || "");
   if (
     !value ||
+    /^\+\d{7,15}(?:\n\+\d{7,15})*$/.test(value) ||
     /^\s*╭/.test(value) ||
     /^(?:✦  \*ALPHA\*  ✦|🤖 \*ALPHA\*|✦ ──────────)\n/.test(value) ||
     value.includes("```") ||

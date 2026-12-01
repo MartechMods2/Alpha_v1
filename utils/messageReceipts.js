@@ -64,45 +64,28 @@ export async function receiptReport(sock, msg, from, args, info, tracker = messa
   for (const member of info.groupMetadata?.participants || []) {
     const pn = [member.phoneNumber, member.id, member.jid].map(phone).find(Boolean);
     for (const alias of [member.id, member.jid, member.lid, pn].map(normalize).filter(Boolean)) {
-      members.set(alias, { member, pn });
+      if (pn) members.set(alias, pn);
     }
   }
-  const merged = new Map();
-  const receipts = tracker.get(from, context.stanzaId);
+  const numbers = new Set();
+  const receipts = tracker.get(from, context.stanzaId).filter(receipt => receipt.read || receipt.played);
   const mapping = sock.signalRepository?.lidMapping;
   for (let index = 0; index < receipts.length; index += 8) {
     const batch = await Promise.all(receipts.slice(index, index + 8).map(async (receipt) => {
-      const { member, pn } = members.get(receipt.jid) || {};
-      let numberJid = pn || phone(receipt.jid);
+      let numberJid = members.get(receipt.jid) || phone(receipt.jid);
       if (!numberJid && receipt.jid.endsWith('@lid') && mapping?.getPNForLID) {
         try { numberJid = phone(await mapping.getPNForLID(receipt.jid)); } catch {}
       }
-      const canonical = numberJid || normalize(member?.id) || receipt.jid;
-      const profile = member || members.get(numberJid)?.member;
-      const name = String(profile?.notify || profile?.name || '').replace(/[\r\n*_~`]/g, '').trim().slice(0, 60);
-      return { receipt, canonical, numberJid, name };
+      return numberJid;
     }));
-    for (const { receipt, canonical, numberJid, name } of batch) {
-      const old = merged.get(canonical) || { jid: canonical };
-      if (name) old.name = name;
-      if (numberJid) old.number = `+${numberJid.split('@')[0]}`;
-      for (const field of ['read', 'delivered', 'played'])
-        if (receipt[field]) old[field] = Math.max(old[field] || 0, receipt[field]);
-      merged.set(canonical, old);
+    for (const numberJid of batch) {
+      if (numberJid) numbers.add(`+${numberJid.split('@')[0]}`);
     }
   }
-  const rows = [...merged.values()];
-  if (!rows.length) return reply('✦ *Message receipts*\n\nNo receipts recorded for this message. Alpha records new receipt events while running; older messages and receipts from before a restart may be unavailable. This does not mean nobody read it.');
+  if (!numbers.size) return reply('No reader numbers available.');
   const page = Math.max(1, Number.parseInt(args?.[0], 10) || 1);
-  const sorted = rows.sort((a, b) => Number(Boolean(b.read || b.played)) - Number(Boolean(a.read || a.played)) || a.jid.localeCompare(b.jid));
-  const pages = Math.ceil(rows.length / 20);
-  if (page > pages) return reply(`Use a page between 1 and ${pages}.`);
-  const readCount = rows.filter((r) => r.read || r.played).length;
-  const label = (row) => [row.name, row.number || 'Phone number unavailable'].filter(Boolean).join(' · ');
-  const time = (seconds) => new Date(seconds * 1000).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', dateStyle: 'short', timeStyle: 'short' });
-  const lines = sorted.slice((page - 1) * 20, page * 20).map((r) => {
-    const seen = r.read || r.played;
-    return `${seen ? '✓✓ Read' : '✓ Delivered'} · ${label(r)}\n${time(seen || r.delivered)} WAT`;
-  });
-  return reply(`✦ *Message receipts*\n\nRead: *${readCount}*\nDelivered, read not recorded: *${rows.length - readCount}*\n\n${lines.join('\n\n')}\n\nPage ${page}/${pages} · $readby ${Math.min(page + 1, pages)}\nOnly received receipts are shown. Missing receipts do not prove a member has not read it. Up to 256 recipients per message are retained. Records expire after 24 hours and reset on restart.`);
+  const sorted = [...numbers].sort();
+  const pages = Math.ceil(sorted.length / 20);
+  if (args?.[0] && page > pages) return reply(`Use a page between 1 and ${pages}.`);
+  return reply((args?.[0] ? sorted.slice((page - 1) * 20, page * 20) : sorted).join('\n'));
 }
