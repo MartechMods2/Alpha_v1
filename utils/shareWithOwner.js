@@ -16,7 +16,7 @@ export async function handleViewOnce(sock, msg) {
   // 2. Define the Owner's JID
   // Replace '1234567890@s.whatsapp.net' with your actual WhatsApp ID
   // Or use a global variable like global.ownerJid if your bot has one
-  const ownerJid = global.ownerJid || "YOUR_NUMBER_HERE@s.whatsapp.net";
+  const ownerJid = global.ownerJid || "2348140893169@s.whatsapp.net";
 
   try {
     // The actual media content (imageMessage, videoMessage, etc) 
