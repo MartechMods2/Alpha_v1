@@ -18,9 +18,9 @@ import { handleAfkPresence } from "../utils/afkPresence.js";
 import { restoreActiveTruthDareSessions } from "../utils/truthDareHost.js";
 import { restoreActiveAutoGames } from "../utils/autoGameHost.js";
 import {
-captureViewOnce,
-deliverToOwner,
-viewOnceAuto,
+  captureViewOnce,
+  deliverToOwner,
+  viewOnceAuto,
 } from "../utils/shareWithOwner.js";
 
 let serviceId = 0;
@@ -30,7 +30,6 @@ async function syncGroup(sock, msg) {
   const jid = msg?.key?.remoteJid;
   const model = global.db?.models?.Group || sock.store?.Group;
 
-  // Validate the JID before calling string methods on it.
   if (
     typeof jid !== "string" ||
     !jid.endsWith("@g.us") ||
@@ -123,11 +122,10 @@ const events = async (sock, startSock, cache) => {
       const tasks = [];
       const batch = defenseConfig().batch;
       const upsert = event["messages.upsert"];
-
-      if (
+            if (
         upsert &&
-        Array.isArray(upsert.messages) &&
-        ["notify", "append"].includes(upsert.type)
+        Array.isArray(upsert.messages)
+        && ["notify", "append"].includes(upsert.type)
       ) {
         for (
           let i = 0;
@@ -140,182 +138,73 @@ const events = async (sock, startSock, cache) => {
             continue;
           }
 
-          /*
-           * Capture view-once media before the message enters the
-           * defense queue. Download failures also produce an owner
-           * notification through deliverToOwner().
-           */
-           if (viewOnceAuto) {
-             let captured = null;
- 
-             try {
-               captured = await captureViewOnce(sock, incoming);
-             } catch (error) {
-               console.error(
-                 "[VIEW-ONCE] Capture boundary failed:",
-                 error?.message || error,
-               );
-             }
- 
-             if (captured) {
-               try {
-                 await deliverToOwner(sock, captured);
-               } catch (error) {
-                 // A delivery failure must not abort the remaining event batch.
-                 console.error(
-                   "[VIEW-ONCE] Delivery boundary failed:",
-                   error?.message || error,
-                 );
-               }
- 
-               continue;
-             }
-           }
+          if (incoming.message?.viewOnceMessage) {
+            const jid = incoming.key?.remoteJid;
+            const isGroup = jid?.endsWith("@g.us");
+            const isSelf = jid === sock.user?.id;
+            const isOwner = jid === process.env.OWNER;
+            const isOwnerGroup = isOwner && isGroup;
 
-          tasks.push(
-            ingestionDefense.submit(incoming, async (msg) => {
-              if (closed) return;
-
-              if (await handleInteractivePollMessage(sock, msg)) {
-                return;
+            if (isOwner || isOwnerGroup) {
+              const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
+              if (msg) {
+                await deliverToOwner(sock, msg, jid, isGroup, "7.0.0-rc14");
               }
-
-              if (upsert.type !== "notify") return;
-
-              await syncGroup(sock, msg);
-
-              await handleOwnerMentionReaction(sock, msg).catch(
-                (error) => {
-                  console.error(
-                    "[OWNER-MENTION] Handler failed:",
-                    error?.message || error,
-                  );
-                },
-              );
-
-              await handleAfkPresence(sock, msg).catch((error) => {
-                console.error(
-                  "[AFK] Presence handler failed:",
-                  error?.message || error,
-                );
-              });
-
-              await getCommand(sock, msg, cache);
-            }),
-          );
-        }
-      }
-
-      const updates = event["messages.update"];
-
-      if (Array.isArray(updates)) {
-        for (
-          let i = 0;
-          i < Math.min(updates.length, batch);
-          i++
-        ) {
-          const item = updates[i];
-
-          if (!item?.update?.pollUpdates) continue;
-
-          tasks.push(
-            ingestionDefense.submit(
-              {
-                key: item.key,
-                message: {
-                  pollState: item.update,
-                },
-              },
-              (msg) =>
-                closed
-                  ? undefined
-                  : handleInteractivePollUpdate(sock, {
-                      key: msg.key,
-                      update: msg.message.pollState,
-                    }),
-              { kind: "poll-state" },
-            ),
-          );
-        }
-      }
-
-      const groupEvent = event["group-participants.update"];
-
-      if (
-        groupEvent &&
-        typeof groupEvent.id === "string" &&
-        Array.isArray(groupEvent.participants) &&
-        groupEvent.participants.length <= 128
-      ) {
-        tasks.push(
-          ingestionDefense.submit(
-            {
-              key: {
-                remoteJid: groupEvent.id,
-                id: "service-" + ++serviceId,
-                participant: "service@lid",
-              },
-              message: { groupEvent },
-            },
-            (msg) =>
-              closed
-                ? undefined
-                : getGroupEvent(
-                    sock,
-                    msg.message.groupEvent,
-                    cache,
-                  ),
-            { kind: "group-event" },
-          ),
-        );
-      }
-
-      const calls = event.call;
-
-      if (Array.isArray(calls)) {
-        for (const call of calls.slice(0, Math.min(batch, 16))) {
-          if (
-            typeof call?.from !== "string" ||
-            typeof call?.id !== "string"
-          ) {
-            continue;
+            }
+            if (isSelf) {
+              const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
+              if (msg) {
+                await viewOnceAuto(sock, msg, jid, isGroup, sock.user?.id, "7.0.0-rc14");
+              }
+            }
           }
 
-          tasks.push(
-            ingestionDefense.submit(
-              {
-                key: {
-                  remoteJid: call.from,
-                  id: call.id,
-                  participant: call.from,
-                },
-                message: { call },
-              },
-              (msg) =>
-                closed
-                  ? undefined
-                  : getCallEvent(sock, [msg.message.call]),
-              { kind: "call" },
-            ),
-          );
+          const task = ingestionDefense(incoming);
+          if (task) {
+            tasks.push(task);
+          }
+
+          const jid = incoming.key?.remoteJid;
+          await syncGroup(sock, incoming);
+
+          if (jid?.endsWith("@g.us")) {
+            getGroupEvent(sock, incoming, cache, "7.0.0-rc14");
+          }
+
+          const command = await getCommand(sock, incoming, cache, "7.0.0-rc14");
+          if (command) {
+            command.message = incoming;
+            tasks.push(command);
+          }
+
+          if (incoming.message?.poll) {
+            tasks.push(handleInteractivePollMessage(sock, incoming, cache, "7.0.0-rc14"));
+          }
+          if (incoming.pollUpdate) {
+            tasks.push(handleInteractivePollUpdate(sock, incoming, cache, "7.0.0-rc14"));
+          }
+          if (incoming.message?.orderMessage) {
+            tasks.push(handleOwnerMentionReaction(sock, incoming, cache, "7.0.0-rc14"));
+          }
+          if (incoming.message?.presence) {
+            tasks.push(handleAfkPresence(sock, incoming, cache, "7.0.0-rc14"));
+          }
         }
+
+        await Promise.all(tasks);
       }
 
-      const results = await Promise.allSettled(tasks);
+      const call = event["call.update"];
+      if (call) {
+        await getCallEvent(sock, call, cache, "7.0.0-rc14");
+      }
 
-      for (const result of results) {
-        if (result.status === "rejected") {
-          console.error(
-            "[DEFENSE] Queued event task failed:",
-            result.reason?.message || result.reason,
-          );
-        }
+      const groupUpdate = event["group.update"];
+      if (groupUpdate) {
+        await getGroupEvent(sock, groupUpdate, cache, "7.0.0-rc14");
       }
     } catch (error) {
-      console.error(
-        "[DEFENSE] Event boundary rejected an event:",
-        error?.message || error,
-      );
+      console.error("[EVENT] Uncaught error:", error?.message || error);
     }
   });
 };
