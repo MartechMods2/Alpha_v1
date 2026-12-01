@@ -1,4 +1,4 @@
-import { baileys } from "@whiskeysockets/baileys";
+import { baileys } from "baileys";
 
 // Modify the existing functions to use the specific version as needed
 // For example, you might need to update the function calls or parameters
