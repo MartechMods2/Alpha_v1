@@ -318,7 +318,7 @@ router.get("/api/admin/bot/health", requireAdmin, (req, res) => {
 				rss:       mem.rss,
 				external:  mem.external,
 			},
-			connected:   !!req.app.locals.sock?.user,
+			connected:   req.app.locals.sock?.alphaConnected === true,
 			nodeVersion: process.version,
 			pid:         process.pid,
 			platform:    process.platform,
