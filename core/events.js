@@ -27,10 +27,12 @@ let serviceId = 0;
 const syncedGroups = new Map();
 
 async function syncGroup(sock, msg) {
-  const jid = msg.key.remoteJid;
+  const jid = msg?.key?.remoteJid;
   const model = global.db?.models?.Group || sock.store?.Group;
 
+  // Validate the JID before calling string methods on it.
   if (
+    typeof jid !== "string" ||
     !jid.endsWith("@g.us") ||
     !model ||
     (syncedGroups.get(jid) || 0) > Date.now()
@@ -46,7 +48,12 @@ async function syncGroup(sock, msg) {
         name = String(
           (await sock.groupMetadata(jid))?.subject || name,
         ).slice(0, 256);
-      } catch {}
+      } catch (error) {
+        console.warn(
+          "[DEFENSE] Group metadata lookup failed:",
+          error?.message || error,
+        );
+      }
 
       await model.create({
         id: jid,
@@ -61,8 +68,11 @@ async function syncGroup(sock, msg) {
     }
 
     syncedGroups.set(jid, Date.now() + 600000);
-  } catch {
-    console.warn("[DEFENSE] Group discovery failed; payload suppressed.");
+  } catch (error) {
+    console.warn(
+      "[DEFENSE] Group discovery failed; payload suppressed:",
+      error?.message || error,
+    );
   }
 }
 
@@ -95,7 +105,16 @@ const events = async (sock, startSock, cache) => {
           void Promise.allSettled([
             restoreActiveTruthDareSessions({ sock }),
             restoreActiveAutoGames({ sock }),
-          ]);
+          ]).then((results) => {
+            for (const result of results) {
+              if (result.status === "rejected") {
+                console.error(
+                  "[STARTUP] Session recovery failed:",
+                  result.reason?.message || result.reason,
+                );
+              }
+            }
+          });
         }
       }
 
@@ -117,9 +136,15 @@ const events = async (sock, startSock, cache) => {
         ) {
           const incoming = upsert.messages[i];
 
-          // Capture view-once media before it enters the defense queue.
-          // The captured object is also returned for failed downloads so the
-          // owner can receive a failure notification.
+          if (!incoming || typeof incoming !== "object") {
+            continue;
+          }
+
+          /*
+           * Capture view-once media before the message enters the
+           * defense queue. Download failures also produce an owner
+           * notification through deliverToOwner().
+           */
           if (viewOnceAuto) {
             let captured = null;
 
@@ -133,7 +158,16 @@ const events = async (sock, startSock, cache) => {
             }
 
             if (captured) {
-              await deliverToOwner(sock, captured);
+              try {
+                await deliverToOwner(sock, captured);
+              } catch (error) {
+                // A delivery failure must not abort the remaining event batch.
+                console.error(
+                  "[VIEW-ONCE] Delivery boundary failed:",
+                  error?.message || error,
+                );
+              }
+
               continue;
             }
           }
@@ -142,12 +176,30 @@ const events = async (sock, startSock, cache) => {
             ingestionDefense.submit(incoming, async (msg) => {
               if (closed) return;
 
-              if (await handleInteractivePollMessage(sock, msg)) return;
+              if (await handleInteractivePollMessage(sock, msg)) {
+                return;
+              }
+
               if (upsert.type !== "notify") return;
 
               await syncGroup(sock, msg);
-              await handleOwnerMentionReaction(sock, msg).catch(() => {});
-              await handleAfkPresence(sock, msg).catch(() => {});
+
+              await handleOwnerMentionReaction(sock, msg).catch(
+                (error) => {
+                  console.error(
+                    "[OWNER-MENTION] Handler failed:",
+                    error?.message || error,
+                  );
+                },
+              );
+
+              await handleAfkPresence(sock, msg).catch((error) => {
+                console.error(
+                  "[AFK] Presence handler failed:",
+                  error?.message || error,
+                );
+              });
+
               await getCommand(sock, msg, cache);
             }),
           );
@@ -157,7 +209,11 @@ const events = async (sock, startSock, cache) => {
       const updates = event["messages.update"];
 
       if (Array.isArray(updates)) {
-        for (let i = 0; i < Math.min(updates.length, batch); i++) {
+        for (
+          let i = 0;
+          i < Math.min(updates.length, batch);
+          i++
+        ) {
           const item = updates[i];
 
           if (!item?.update?.pollUpdates) continue;
@@ -187,6 +243,7 @@ const events = async (sock, startSock, cache) => {
 
       if (
         groupEvent &&
+        typeof groupEvent.id === "string" &&
         Array.isArray(groupEvent.participants) &&
         groupEvent.participants.length <= 128
       ) {
@@ -217,7 +274,12 @@ const events = async (sock, startSock, cache) => {
 
       if (Array.isArray(calls)) {
         for (const call of calls.slice(0, Math.min(batch, 16))) {
-          if (typeof call?.from !== "string") continue;
+          if (
+            typeof call?.from !== "string" ||
+            typeof call?.id !== "string"
+          ) {
+            continue;
+          }
 
           tasks.push(
             ingestionDefense.submit(
@@ -239,9 +301,21 @@ const events = async (sock, startSock, cache) => {
         }
       }
 
-      await Promise.allSettled(tasks);
-    } catch {
-      console.warn("[DEFENSE] Event boundary rejected an event.");
+      const results = await Promise.allSettled(tasks);
+
+      for (const result of results) {
+        if (result.status === "rejected") {
+          console.error(
+            "[DEFENSE] Queued event task failed:",
+            result.reason?.message || result.reason,
+          );
+        }
+      }
+    } catch (error) {
+      console.error(
+        "[DEFENSE] Event boundary rejected an event:",
+        error?.message || error,
+      );
     }
   });
 };
