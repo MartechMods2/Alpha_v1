@@ -177,5 +177,7 @@ const events = async (sock, startSock, cache) => {
     } catch {
       console.warn("[DEFENSE] Event boundary rejected an event.");
     }
+
+    export default events;
   });
 };
