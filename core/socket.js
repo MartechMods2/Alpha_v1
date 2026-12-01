@@ -20,7 +20,7 @@ const messageCache = new NodeCache({
 let authStateCleanup = null;
 
 const socket = async () => {
-	// Use the protocol defaults shipped with the pinned, reviewed library release.
+	// Keep the WhatsApp Web handshake version aligned with upstream Baileys.
 
 	// Cleanup previous auth state if exists (prevents memory leak on reconnect)
 	if (authStateCleanup) {
@@ -42,6 +42,7 @@ const socket = async () => {
 	const socketStartTime = Date.now();
 
 	const sock = makeWASocket({
+		version: [2, 3000, 1056491763],
 		logger,
 		auth: {
 			creds: state.creds,
