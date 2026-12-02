@@ -124,13 +124,11 @@ const events = async (sock, startSock, cache) => {
 
           tasks.push(
             ingestionDefense.submit(incoming, async (msg) => {
+              // getGroupEvent is NOT called here. It expects a group.update
+              // payload, so passing a message stalls or rejects the callback
+              // and getCommand never runs. Membership updates are handled
+              // further down via event["group.update"].
               await syncGroup(sock, msg);
-
-              const jid = msg.key?.remoteJid;
-
-              if (jid?.endsWith("@g.us")) {
-                await getGroupEvent(sock, msg, cache, VERSION);
-              }
 
               const command = await getCommand(sock, msg, cache, VERSION);
               if (command) {
