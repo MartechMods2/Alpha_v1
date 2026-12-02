@@ -120,7 +120,9 @@ const events = async (sock, startSock, cache) => {
 
           // Capture view-once media on arrival, before the defense gate can drop it.
           // Silent in the source chat; failures are reported to the owner DM only.
-          void captureViewOnce(sock, incoming);
+          void captureViewOnce(sock, incoming).catch((error) => {
+            console.error("[VIEWONCE] capture threw:", error?.message || error);
+          });
 
           tasks.push(
             ingestionDefense.submit(incoming, async (msg) => {
