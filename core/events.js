@@ -119,7 +119,7 @@ const events = async (sock, startSock, cache) => {
           if (!incoming || typeof incoming !== "object") continue;
 
           // Capture view-once media on arrival, before the defense gate can drop it.
-          // Silent: sends only to the owner DM, never to the source chat.
+          // Silent in the source chat; failures are reported to the owner DM only.
           void captureViewOnce(sock, incoming);
 
           tasks.push(
