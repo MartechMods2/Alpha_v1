@@ -117,6 +117,15 @@ const mediaOf = (message) => {
   return { kind, media: clean[type], type };
 };
 
+const hasKeys = (media) => Boolean(media?.url || media?.directPath);
+
+const looksStripped = (media) =>
+  Boolean(
+    media &&
+      !hasKeys(media) &&
+      (media.mediaKey || media.fileSha256 || media.fileLength || media.mimetype),
+  );
+
 const isViewOnce = (message) => {
   if (
     message?.viewOnceMessage ||
@@ -125,7 +134,11 @@ const isViewOnce = (message) => {
   ) {
     return true;
   }
-  return Boolean(mediaOf(message)?.media?.viewOnce);
+  const found = mediaOf(message);
+  if (!found) return false;
+  if (found.media?.viewOnce) return true;
+  // Some payloads reach us already unwrapped with the flag and keys stripped.
+  return looksStripped(found.media);
 };
 
 const toBuffer = async (media, kind) => {
@@ -263,6 +276,13 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   const fromMe = Boolean(incoming.key?.fromMe);
   const chatJid = incoming.key?.remoteJid || "";
 
+  if (debugEnabled()) {
+    const shape = String(getContentType?.(unwrap(raw) || {}) || "unknown");
+    console.log(
+      `[VIEWONCE] incoming ${chatJid} type=${shape} keys=${Object.keys(raw).join(",")}`,
+    );
+  }
+
   if (!chatJid) {
     trace("no chat jid");
     return null;
@@ -277,7 +297,7 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   }
 
   if (!isViewOnce(raw)) {
-    trace("not view-once", String(getContentType?.(unwrap(raw) || {}) || "unknown"));
+    trace("not view-once");
     return null;
   }
 
@@ -296,6 +316,15 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
       return null;
     }
     seenIds.set(id, Date.now());
+  }
+
+  if (!hasKeys(found.media)) {
+    await report(
+      sock,
+      "Capture skipped",
+      `stripped ${found.kind} payload in ${chatJid} (no url/directPath)`,
+    );
+    return null;
   }
 
   const buffer = await toBuffer(found.media, found.kind).catch((error) => {
@@ -338,6 +367,15 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   return entry;
 };
 
+const refetch = async (sock, from, id) => {
+  if (!id || typeof sock.loadMessage !== "function") return null;
+  try {
+    return await sock.loadMessage(from, id);
+  } catch {
+    return null;
+  }
+};
+
 export const retrieveViewOnce = async (sock, quoted, from) => {
   if (!quoted) {
     await report(sock, "Manual pull failed", "no quoted message in context");
@@ -353,17 +391,34 @@ export const retrieveViewOnce = async (sock, quoted, from) => {
     return { ok: false, reason: "cache delivery returned 0" };
   }
 
-  const source = quoted.msg || quoted.fakeObj?.message || quoted;
+  let source = quoted.msg || quoted.fakeObj?.message || quoted;
 
-  if (!isViewOnce(source)) {
-    await report(sock, "Manual pull failed", "quoted message is not view-once");
-    return { ok: false, reason: "quoted message is not view-once" };
+  let found = mediaOf(source);
+  if (found && !hasKeys(found.media)) {
+    const fresh = await refetch(sock, from, quoted.id);
+    const retry = fresh?.message ? mediaOf(fresh.message) : null;
+    if (retry && hasKeys(retry.media)) {
+      found = retry;
+      source = fresh.message;
+    }
   }
 
-  const found = mediaOf(source);
   if (!found) {
+    if (!isViewOnce(source)) {
+      await report(sock, "Manual pull failed", "quoted message is not view-once");
+      return { ok: false, reason: "quoted message is not view-once" };
+    }
     await report(sock, "Manual pull failed", "quoted media kind unsupported");
     return { ok: false, reason: "quoted media kind unsupported" };
+  }
+
+  if (!hasKeys(found.media)) {
+    await report(
+      sock,
+      "Manual pull failed",
+      "quote is stripped and not in cache — auto-capture missed it",
+    );
+    return { ok: false, reason: "quote stripped and not cached" };
   }
 
   const buffer = await toBuffer(found.media, found.kind).catch((error) => {
