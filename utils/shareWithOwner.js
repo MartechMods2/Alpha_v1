@@ -10,9 +10,13 @@ const MEDIA_KINDS = {
 
 const SEEN_TTL = 10 * 60_000;
 const RECENT_TTL = 15 * 60_000;
+const REPORT_COOLDOWN = 15_000;
+const REPORT_WINDOW_MAX = 8;
 
 const seenIds = new Map();
 const recent = new Map();
+const lastReport = new Map();
+let reportWindow = { count: 0, reset: 0 };
 
 const trim = (map, ttl, max = 400) => {
   const now = Date.now();
@@ -29,8 +33,9 @@ const flag = (name, fallback = "off") =>
 const forwardingDisabled = () => flag("VIEW_ONCE_FORWARD", "on") === "off";
 const statusEnabled = () => flag("VIEW_ONCE_STATUS") === "on";
 const debugEnabled = () => flag("VIEW_ONCE_DEBUG") === "on";
+const reportingDisabled = () => flag("VIEW_ONCE_REPORT", "on") === "off";
 
-const ownerJids = () =>
+export const ownerJids = () =>
   String(process.env.OWNER || process.env.MY_NUMBER || "")
     .split(",")
     .map((value) => value.trim())
@@ -45,6 +50,45 @@ const selfJid = (sock) => {
     return jidNormalizedUser(sock?.user?.id || "");
   } catch {
     return "";
+  }
+};
+
+const trace = (reason, extra = "") => {
+  if (debugEnabled()) {
+    console.log(`[VIEWONCE] skip: ${reason}${extra ? ` ${extra}` : ""}`);
+  }
+};
+
+export const report = async (sock, reason, detail = "") => {
+  console.error(`[VIEWONCE] ${reason}${detail ? `: ${detail}` : ""}`);
+
+  if (reportingDisabled()) return;
+
+  const targets = ownerJids();
+  if (!targets.length) {
+    console.error("[VIEWONCE] Cannot report: OWNER / MY_NUMBER not set.");
+    return;
+  }
+
+  const now = Date.now();
+  if (now > reportWindow.reset) {
+    reportWindow = { count: 0, reset: now + 60_000 };
+  }
+  if (reportWindow.count >= REPORT_WINDOW_MAX) return;
+
+  const last = lastReport.get(reason) || 0;
+  if (now - last < REPORT_COOLDOWN) return;
+  lastReport.set(reason, now);
+  reportWindow.count++;
+
+  const text = `⚠️ *VIEW ONCE*\n│ ${reason}${detail ? `\n│ ${detail}` : ""}`;
+
+  for (const jid of targets) {
+    try {
+      await sock.sendMessage(jid, { text });
+    } catch (error) {
+      console.error("[VIEWONCE] Report send failed:", error?.message || error);
+    }
   }
 };
 
@@ -129,17 +173,27 @@ const pushMedia = async (sock, jid, entry, buffer) => {
 };
 
 export const deliverToOwner = async (sock, entry, chatJid, isGroup, version) => {
-  if (!entry) return 0;
+  if (!entry) {
+    await report(sock, "Delivery skipped", "no entry built");
+    return 0;
+  }
 
   const targets = ownerJids();
   if (!targets.length) {
-    console.warn("[VIEWONCE] No OWNER / MY_NUMBER set; forward skipped.");
+    await report(
+      sock,
+      "No owner target",
+      "set OWNER or MY_NUMBER: digits, country code, no +",
+    );
     return 0;
   }
 
   const buffer =
     entry.buffer || (await toBuffer(entry.media, entry.kind).catch(() => null));
-  if (!buffer?.length) return 0;
+  if (!buffer?.length) {
+    await report(sock, "Delivery skipped", "empty buffer");
+    return 0;
+  }
 
   const shaped = {
     ...entry,
@@ -155,7 +209,7 @@ export const deliverToOwner = async (sock, entry, chatJid, isGroup, version) => 
       await pushMedia(sock, jid, shaped, buffer);
       sent++;
     } catch (error) {
-      console.error("[VIEWONCE] Owner forward failed:", error?.message || error);
+      await report(sock, "Owner forward failed", error?.message || String(error));
     }
   }
 
@@ -170,7 +224,10 @@ export const viewOnceAuto = async (sock, entry, chatJid, isGroup, target, versio
   if (!entry) return 0;
 
   const jid = target || selfJid(sock);
-  if (!jid) return 0;
+  if (!jid) {
+    await report(sock, "Self forward skipped", "no self jid");
+    return 0;
+  }
 
   const buffer =
     entry.buffer || (await toBuffer(entry.media, entry.kind).catch(() => null));
@@ -180,7 +237,7 @@ export const viewOnceAuto = async (sock, entry, chatJid, isGroup, target, versio
     await pushMedia(sock, jid, { ...entry, chatJid, isGroup, version }, buffer);
     return 1;
   } catch (error) {
-    console.error("[VIEWONCE] Self forward failed:", error?.message || error);
+    await report(sock, "Self forward failed", error?.message || String(error));
     return 0;
   }
 };
@@ -198,36 +255,64 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
       : input;
 
   const raw = incoming?.message;
-  if (!raw || incoming.key?.fromMe) return null;
+  if (!raw) {
+    trace("no message payload");
+    return null;
+  }
 
+  const fromMe = Boolean(incoming.key?.fromMe);
   const chatJid = incoming.key?.remoteJid || "";
-  if (!chatJid) return null;
-  if (chatJid === "status@broadcast" && !statusEnabled()) return null;
-  if (chatJid.endsWith("@newsletter")) return null;
 
-  if (!isViewOnce(raw)) return null;
+  if (!chatJid) {
+    trace("no chat jid");
+    return null;
+  }
+  if (chatJid === "status@broadcast" && !statusEnabled()) {
+    trace("status broadcast");
+    return null;
+  }
+  if (chatJid.endsWith("@newsletter")) {
+    trace("newsletter");
+    return null;
+  }
+
+  if (!isViewOnce(raw)) {
+    trace("not view-once", String(getContentType?.(unwrap(raw) || {}) || "unknown"));
+    return null;
+  }
 
   const found = mediaOf(raw);
-  if (!found) return null;
+  if (!found) {
+    trace("unsupported media kind");
+    await report(sock, "Capture skipped", "view-once with unsupported media kind");
+    return null;
+  }
 
   const id = incoming.key?.id;
   trim(seenIds, SEEN_TTL);
   if (id) {
-    if (seenIds.has(id)) return null;
+    if (seenIds.has(id)) {
+      trace("duplicate", id);
+      return null;
+    }
     seenIds.set(id, Date.now());
   }
 
   const buffer = await toBuffer(found.media, found.kind).catch((error) => {
-    console.error("[VIEWONCE] Download failed:", error?.message || error);
+    report(sock, "Download failed", `${found.kind} in ${chatJid} — ${error?.message || error}`);
     return null;
   });
-  if (!buffer?.length) return null;
+  if (!buffer?.length) {
+    await report(sock, "Download failed", `empty ${found.kind} in ${chatJid}`);
+    return null;
+  }
 
   const entry = {
     ...found,
     buffer,
     id,
-    sender: incoming.key?.participant || chatJid,
+    fromMe,
+    sender: fromMe ? selfJid(sock) || chatJid : incoming.key?.participant || chatJid,
     chatJid,
     isGroup: Boolean(isGroup ?? chatJid.endsWith("@g.us")),
     timestamp: incoming.messageTimestamp,
@@ -239,34 +324,56 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   }
 
   if (debugEnabled()) {
-    console.log(`[VIEWONCE] captured ${id || "?"} from ${chatJid} (${entry.kind})`);
+    console.log(
+      `[VIEWONCE] captured ${id || "?"} from ${chatJid} (${entry.kind}${fromMe ? ", self" : ""})`,
+    );
   }
 
   if (!forwardingDisabled()) {
     await deliverToOwner(sock, entry, chatJid, entry.isGroup);
+  } else {
+    trace("forwarding disabled");
   }
 
   return entry;
 };
 
 export const retrieveViewOnce = async (sock, quoted, from) => {
-  if (!quoted) return false;
+  if (!quoted) {
+    await report(sock, "Manual pull failed", "no quoted message in context");
+    return { ok: false, reason: "no quoted message in context" };
+  }
 
   trim(recent, RECENT_TTL);
   const cached = quoted.id ? recent.get(quoted.id) : null;
+
   if (cached) {
     const sent = await deliverToOwner(sock, { ...cached, trigger: "manual" }, from);
-    return sent > 0;
+    if (sent > 0) return { ok: true, reason: "sent from cache" };
+    return { ok: false, reason: "cache delivery returned 0" };
   }
 
   const source = quoted.msg || quoted.fakeObj?.message || quoted;
-  if (!isViewOnce(source)) return false;
+
+  if (!isViewOnce(source)) {
+    await report(sock, "Manual pull failed", "quoted message is not view-once");
+    return { ok: false, reason: "quoted message is not view-once" };
+  }
 
   const found = mediaOf(source);
-  if (!found) return false;
+  if (!found) {
+    await report(sock, "Manual pull failed", "quoted media kind unsupported");
+    return { ok: false, reason: "quoted media kind unsupported" };
+  }
 
-  const buffer = await toBuffer(found.media, found.kind).catch(() => null);
-  if (!buffer?.length) return false;
+  const buffer = await toBuffer(found.media, found.kind).catch((error) => {
+    report(sock, "Quote download failed", error?.message || String(error));
+    return null;
+  });
+  if (!buffer?.length) {
+    await report(sock, "Quote download failed", "empty buffer, media likely expired");
+    return { ok: false, reason: "quote download failed" };
+  }
 
   const sent = await deliverToOwner(
     sock,
@@ -282,7 +389,15 @@ export const retrieveViewOnce = async (sock, quoted, from) => {
     from,
   );
 
-  return sent > 0;
+  if (sent > 0) return { ok: true, reason: "sent from quote" };
+  return { ok: false, reason: "quote delivery returned 0" };
 };
 
-export default { captureViewOnce, deliverToOwner, viewOnceAuto, retrieveViewOnce };
+export default {
+  captureViewOnce,
+  deliverToOwner,
+  viewOnceAuto,
+  retrieveViewOnce,
+  ownerJids,
+  report,
+};
