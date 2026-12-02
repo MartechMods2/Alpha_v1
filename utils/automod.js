@@ -7,13 +7,25 @@ import {
 } from "./moderation.js";
 import { enforceModeratorMute } from "./moderatorAuthority.js";
 import { detectSpam } from "./spamTracker.js";
-import { deleteModerationMessage } from "./moderationDelete.js";
+import { isGroupOwner, isSameGroupUser } from "./groupParticipants.js";
+import { notifyDeletionProblem, deleteModerationMessage } from "./moderationDelete.js";
 
 export const handleAutomodMessage = async ({
 	sock, msg, groupJid, senderJid, body, isCommand, isOwner, isGroupAdmin,
 	groupData, groupMetadata, botJids, isBotAdmin, isGroupStatusMention = false, sendMessageWTyping,
 }) => {
 	if (!groupData || msg.key.fromMe || isOwner) return { handled: false };
+
+	const ownerAdminMute = Array.isArray(groupData.ownerAdminMutes) && groupData.ownerAdminMutes.some(
+		entry => isSameGroupUser(groupMetadata, senderJid, entry.member),
+	);
+	if (ownerAdminMute && !isGroupOwner(groupMetadata, senderJid) && !isSameGroupUser(groupMetadata, senderJid, botJids)) {
+		const deletion = await deleteModerationMessage({
+			sock, msg, groupJid, memberJid: senderJid, groupMetadata, botJids, isBotAdmin, allowAdminTarget: true,
+		});
+		await notifyDeletionProblem({ result: deletion, groupJid, sendMessageWTyping });
+		return { handled: true, muted: true };
+	}
 
 	// Moderator Override mute is checked before the ordinary admin exemption so a
 	// configured moderator can intentionally silence members, admins, the group
