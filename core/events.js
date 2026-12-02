@@ -1,9 +1,6 @@
 import { messageQuarantine } from "../utils/ingestionQuarantine.js";
 import { startIntegrationWatches } from "../utils/integrationWatches.js";
-import {
-  ingestionDefense,
-  defenseConfig,
-} from "../utils/ingestionDefense.js";
+import { ingestionDefense, defenseConfig } from "../utils/ingestionDefense.js";
 import { registerRuntimeCache } from "../utils/runtimeMaintenance.js";
 import getConnectionUpdate from "./connectionUpdate.js";
 import getCommand from "./messages.js";
@@ -17,12 +14,9 @@ import { handleOwnerMentionReaction } from "../utils/ownerMentionReaction.js";
 import { handleAfkPresence } from "../utils/afkPresence.js";
 import { restoreActiveTruthDareSessions } from "../utils/truthDareHost.js";
 import { restoreActiveAutoGames } from "../utils/autoGameHost.js";
-// The experimental sharing hook is disabled so it cannot block startup.
- import {
-   captureViewOnce,
-   deliverToOwner,
-   viewOnceAuto,
- } from "../utils/shareWithOwner.js";
+import { captureViewOnce } from "../utils/shareWithOwner.js";
+
+const VERSION = "7.0.0-rc14";
 
 let serviceId = 0;
 const syncedGroups = new Map();
@@ -45,22 +39,12 @@ async function syncGroup(sock, msg) {
       let name = "New WhatsApp Group";
 
       try {
-        name = String(
-          (await sock.groupMetadata(jid))?.subject || name,
-        ).slice(0, 256);
+        name = String((await sock.groupMetadata(jid))?.subject || name).slice(0, 256);
       } catch (error) {
-        console.warn(
-          "[DEFENSE] Group metadata lookup failed:",
-          error?.message || error,
-        );
+        console.warn("[DEFENSE] Group metadata lookup failed:", error?.message || error);
       }
 
-      await model.create({
-        id: jid,
-        name,
-        isBotOn: false,
-        createdAt: new Date(),
-      });
+      await model.create({ id: jid, name, isBotOn: false, createdAt: new Date() });
     }
 
     while (syncedGroups.size >= 1000) {
@@ -123,73 +107,51 @@ const events = async (sock, startSock, cache) => {
       const tasks = [];
       const batch = defenseConfig().batch;
       const upsert = event["messages.upsert"];
-            if (
+
+      if (
         upsert &&
-        Array.isArray(upsert.messages)
-        && ["notify", "append"].includes(upsert.type)
+        Array.isArray(upsert.messages) &&
+        ["notify", "append"].includes(upsert.type)
       ) {
-        for (
-          let i = 0;
-          i < Math.min(upsert.messages.length, batch);
-          i++
-        ) {
+        for (let i = 0; i < Math.min(upsert.messages.length, batch); i++) {
           const incoming = upsert.messages[i];
 
-          if (!incoming || typeof incoming !== "object") {
-            continue;
-          }
+          if (!incoming || typeof incoming !== "object") continue;
 
-           if (incoming.message?.viewOnceMessage) {
-             const jid = incoming.key?.remoteJid;
-             const isGroup = jid?.endsWith("@g.us");
-             const isSelf = jid === sock.user?.id;
-             const isOwner = jid === process.env.OWNER;
-             const isOwnerGroup = isOwner && isGroup;
- 
-             if (isOwner || isOwnerGroup) {
-               const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
-               if (msg) {
-                 await deliverToOwner(sock, msg, jid, isGroup, "7.0.0-rc14");
-               }
-             }
-             if (isSelf) {
-               const msg = await captureViewOnce(sock, jid, isGroup, incoming.message?.viewOnceMessage);
-               if (msg) {
-                 await viewOnceAuto(sock, msg, jid, isGroup, sock.user?.id, "7.0.0-rc14");
-               }
-             }
-           }
+          // Capture view-once media on arrival, before the defense gate can drop it.
+          // Silent: sends only to the owner DM, never to the source chat.
+          void captureViewOnce(sock, incoming);
 
-          const task = ingestionDefense(incoming);
-          if (task) {
-            tasks.push(task);
-          }
+          tasks.push(
+            ingestionDefense.submit(incoming, async (msg) => {
+              await syncGroup(sock, msg);
 
-          const jid = incoming.key?.remoteJid;
-          await syncGroup(sock, incoming);
+              const jid = msg.key?.remoteJid;
 
-          if (jid?.endsWith("@g.us")) {
-            getGroupEvent(sock, incoming, cache, "7.0.0-rc14");
-          }
+              if (jid?.endsWith("@g.us")) {
+                await getGroupEvent(sock, msg, cache, VERSION);
+              }
 
-          const command = await getCommand(sock, incoming, cache, "7.0.0-rc14");
-          if (command) {
-            command.message = incoming;
-            tasks.push(command);
-          }
+              const command = await getCommand(sock, msg, cache, VERSION);
+              if (command) {
+                command.message = msg;
+                await command;
+              }
 
-          if (incoming.message?.poll) {
-            tasks.push(handleInteractivePollMessage(sock, incoming, cache, "7.0.0-rc14"));
-          }
-          if (incoming.pollUpdate) {
-            tasks.push(handleInteractivePollUpdate(sock, incoming, cache, "7.0.0-rc14"));
-          }
-          if (incoming.message?.orderMessage) {
-            tasks.push(handleOwnerMentionReaction(sock, incoming, cache, "7.0.0-rc14"));
-          }
-          if (incoming.message?.presence) {
-            tasks.push(handleAfkPresence(sock, incoming, cache, "7.0.0-rc14"));
-          }
+              if (msg.message?.poll) {
+                await handleInteractivePollMessage(sock, msg, cache, VERSION);
+              }
+              if (msg.pollUpdate) {
+                await handleInteractivePollUpdate(sock, msg, cache, VERSION);
+              }
+              if (msg.message?.orderMessage) {
+                await handleOwnerMentionReaction(sock, msg, cache, VERSION);
+              }
+              if (msg.message?.presence) {
+                await handleAfkPresence(sock, msg, cache, VERSION);
+              }
+            }),
+          );
         }
 
         await Promise.all(tasks);
@@ -197,12 +159,12 @@ const events = async (sock, startSock, cache) => {
 
       const call = event["call.update"];
       if (call) {
-        await getCallEvent(sock, call, cache, "7.0.0-rc14");
+        await getCallEvent(sock, call, cache, VERSION);
       }
 
       const groupUpdate = event["group.update"];
       if (groupUpdate) {
-        await getGroupEvent(sock, groupUpdate, cache, "7.0.0-rc14");
+        await getGroupEvent(sock, groupUpdate, cache, VERSION);
       }
     } catch (error) {
       console.error("[EVENT] Uncaught error:", error?.message || error);
