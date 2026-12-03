@@ -12,10 +12,13 @@ const SEEN_TTL = 10 * 60_000;
 const RECENT_TTL = 15 * 60_000;
 const REPORT_COOLDOWN = 15_000;
 const REPORT_WINDOW_MAX = 8;
+const RETRY_MAX = 5;
+const RETRY_DELAY = 1200;
 
 const seenIds = new Map();
 const recent = new Map();
 const lastReport = new Map();
+const retryCount = new Map();
 let reportWindow = { count: 0, reset: 0 };
 
 const trim = (map, ttl, max = 400) => {
@@ -133,6 +136,15 @@ const isViewOnce = (message) => {
   if (!found) return false;
   if (found.media?.viewOnce) return true;
   return looksStripped(found.media);
+};
+
+const SHELL_KEYS = ["senderKeyDistributionMessage", "messageContextInfo"];
+
+const isEmptyPayload = (message) => {
+  if (!message) return true;
+  const keys = Object.keys(message);
+  if (!keys.length) return true;
+  return keys.every((key) => SHELL_KEYS.includes(key));
 };
 
 const shapeOf = (message) => {
@@ -258,6 +270,15 @@ export const viewOnceAuto = async (sock, entry, chatJid, isGroup, target, versio
   }
 };
 
+const refetch = async (sock, from, id) => {
+  if (!id || typeof sock.loadMessage !== "function") return null;
+  try {
+    return await sock.loadMessage(from, id);
+  } catch {
+    return null;
+  }
+};
+
 export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   const incoming =
     typeof input === "string"
@@ -295,8 +316,6 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   const id = incoming.key?.id;
   const fromMe = Boolean(incoming.key?.fromMe);
 
-  // Cache the full descriptor for every media message, view-once or not.
-  // $vv then always has the original keys instead of the stripped quote.
   if (id && hasKeys(found.media)) {
     trim(recent, RECENT_TTL);
     recent.set(id, {
@@ -359,13 +378,46 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   return entry;
 };
 
-const refetch = async (sock, from, id) => {
-  if (!id || typeof sock.loadMessage !== "function") return null;
-  try {
-    return await sock.loadMessage(from, id);
-  } catch {
+// Empty payloads arrive before the body is decryptable. Retry against the store
+// until content shows up, then hand off to the normal capture path.
+export const captureWithRetry = async (sock, incoming) => {
+  const result = await captureViewOnce(sock, incoming);
+  if (result) return result;
+
+  const id = incoming?.key?.id;
+  const from = incoming?.key?.remoteJid;
+  if (!id || !from) return null;
+  if (!isEmptyPayload(incoming.message)) return null;
+
+  const attempt = (retryCount.get(id) || 0) + 1;
+
+  if (attempt > RETRY_MAX) {
+    retryCount.delete(id);
+    await report(sock, "Empty payload", `${from} id=${id} after ${RETRY_MAX} retries`);
     return null;
   }
+
+  retryCount.set(id, attempt);
+
+  setTimeout(async () => {
+    try {
+      const fresh = await refetch(sock, from, id);
+      const body = fresh?.message || null;
+
+      if (body && !isEmptyPayload(body)) {
+        retryCount.delete(id);
+        console.log(`[VIEWONCE] body recovered on retry ${attempt} for ${id}`);
+        await captureViewOnce(sock, { ...incoming, message: body });
+        return;
+      }
+
+      await captureWithRetry(sock, incoming);
+    } catch (error) {
+      console.error("[VIEWONCE] Retry failed:", error?.message || error);
+    }
+  }, RETRY_DELAY);
+
+  return null;
 };
 
 export const retrieveViewOnce = async (sock, quoted, from) => {
@@ -438,6 +490,7 @@ export const retrieveViewOnce = async (sock, quoted, from) => {
 
 export default {
   captureViewOnce,
+  captureWithRetry,
   deliverToOwner,
   viewOnceAuto,
   retrieveViewOnce,
