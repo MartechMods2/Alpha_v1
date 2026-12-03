@@ -1,5 +1,5 @@
 import * as baileys from "baileys";
-import { getMessage } from "./messageStore.js";
+import { getStored } from "./messageStore.js";
 import { downloadResolvedMedia } from "./mediaInput.js";
 
 const { downloadContentFromMessage, getContentType, jidNormalizedUser } = baileys;
@@ -301,7 +301,7 @@ export const viewOnceAuto = async (sock, entry, chatJid, isGroup, target, versio
 const refetch = async (sock, from, id) => {
   if (!id) return null;
   try {
-    const stored = await getMessage({ id, remoteJid: from });
+    const stored = await getStored({ id, remoteJid: from });
     if (stored?.message) return stored;
   } catch {
     // fall through to socket store
@@ -492,19 +492,10 @@ export const retrieveViewOnce = async (sock, quoted, from, msg) => {
     return { ok: false, reason: "quoted media unsupported" };
   }
 
-  const buffer = await resolveBuffer(
-    sock,
-    msg,
-    found,
-    found?.kind === "video" ? "Quote download failed" : "Quote download failed",
-  );
+  const buffer = await resolveBuffer(sock, msg, found, "Quote download failed");
 
   if (!buffer?.length) {
-    await report(
-      sock,
-      "Manual pull failed",
-      `no buffer, quote shape=${shapeOf(source)}`,
-    );
+    await report(sock, "Manual pull failed", `no buffer, quote shape=${shapeOf(source)}`);
     return { ok: false, reason: "quote stripped and not cached" };
   }
 
