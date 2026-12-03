@@ -1,4 +1,6 @@
 import * as baileys from "baileys";
+import { getMessage } from "./messageStore.js";
+import { downloadResolvedMedia } from "./mediaInput.js";
 
 const { downloadContentFromMessage, getContentType, jidNormalizedUser } = baileys;
 
@@ -12,8 +14,8 @@ const SEEN_TTL = 10 * 60_000;
 const RECENT_TTL = 15 * 60_000;
 const REPORT_COOLDOWN = 15_000;
 const REPORT_WINDOW_MAX = 8;
-const RETRY_MAX = 5;
-const RETRY_DELAY = 1200;
+const RETRY_MAX = 7;
+const RETRY_DELAY = 900;
 
 const seenIds = new Map();
 const recent = new Map();
@@ -163,6 +165,32 @@ const toBuffer = async (media, kind) => {
   return Buffer.concat(chunks);
 };
 
+// Direct decode first; if the stanza has no keys, fall back to Alpha's own
+// replied-media resolver (utils/mediaInput.js), which handles the quote path.
+const resolveBuffer = async (sock, msg, found, label) => {
+  if (found && hasKeys(found.media)) {
+    const buffer = await toBuffer(found.media, found.kind).catch((error) => {
+      report(sock, label, error?.message || String(error));
+      return null;
+    });
+    if (buffer?.length) return buffer;
+  }
+
+  if (msg) {
+    try {
+      const media = await downloadResolvedMedia(sock, msg, {
+        allowedKinds: [found?.kind || "image"],
+        maxBytes: 64 * 1024 * 1024,
+      });
+      if (media?.buffer?.length) return media.buffer;
+    } catch (error) {
+      report(sock, label, error?.message || String(error));
+    }
+  }
+
+  return null;
+};
+
 const stamp = (value) => {
   const raw = typeof value === "object" ? Number(value?.low ?? 0) : Number(value || 0);
   if (!raw) return "unknown";
@@ -271,7 +299,14 @@ export const viewOnceAuto = async (sock, entry, chatJid, isGroup, target, versio
 };
 
 const refetch = async (sock, from, id) => {
-  if (!id || typeof sock.loadMessage !== "function") return null;
+  if (!id) return null;
+  try {
+    const stored = await getMessage({ id, remoteJid: from });
+    if (stored?.message) return stored;
+  } catch {
+    // fall through to socket store
+  }
+  if (typeof sock.loadMessage !== "function") return null;
   try {
     return await sock.loadMessage(from, id);
   } catch {
@@ -378,8 +413,9 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   return entry;
 };
 
-// Empty payloads arrive before the body is decryptable. Retry against the store
-// until content shows up, then hand off to the normal capture path.
+// Empty payloads arrive before the body is decryptable. Baileys sends a retry
+// receipt when the socket has a msgRetryCounterCache; the sender then resends
+// the message with the real body. Poll the store until it lands.
 export const captureWithRetry = async (sock, incoming) => {
   const result = await captureViewOnce(sock, incoming);
   if (result) return result;
@@ -393,7 +429,11 @@ export const captureWithRetry = async (sock, incoming) => {
 
   if (attempt > RETRY_MAX) {
     retryCount.delete(id);
-    await report(sock, "Empty payload", `${from} id=${id} after ${RETRY_MAX} retries`);
+    await report(
+      sock,
+      "Empty payload",
+      `${from} id=${id} after ${RETRY_MAX} retries (sender offline or no retry support)`,
+    );
     return null;
   }
 
@@ -420,7 +460,7 @@ export const captureWithRetry = async (sock, incoming) => {
   return null;
 };
 
-export const retrieveViewOnce = async (sock, quoted, from) => {
+export const retrieveViewOnce = async (sock, quoted, from, msg) => {
   if (!quoted) {
     await report(sock, "Manual pull failed", "no quoted message in context");
     return { ok: false, reason: "no quoted message in context" };
@@ -447,33 +487,34 @@ export const retrieveViewOnce = async (sock, quoted, from) => {
     }
   }
 
-  if (!found) {
+  if (!found && !msg) {
     await report(sock, "Manual pull failed", `quote shape=${shapeOf(source)}`);
     return { ok: false, reason: "quoted media unsupported" };
   }
 
-  if (!hasKeys(found.media)) {
+  const buffer = await resolveBuffer(
+    sock,
+    msg,
+    found,
+    found?.kind === "video" ? "Quote download failed" : "Quote download failed",
+  );
+
+  if (!buffer?.length) {
     await report(
       sock,
       "Manual pull failed",
-      `stripped quote, not cached, shape=${shapeOf(source)}`,
+      `no buffer, quote shape=${shapeOf(source)}`,
     );
     return { ok: false, reason: "quote stripped and not cached" };
   }
 
-  const buffer = await toBuffer(found.media, found.kind).catch((error) => {
-    report(sock, "Quote download failed", error?.message || String(error));
-    return null;
-  });
-  if (!buffer?.length) {
-    await report(sock, "Quote download failed", "empty buffer, media likely expired");
-    return { ok: false, reason: "quote download failed" };
-  }
+  const kind = found?.kind || "image";
 
   const sent = await deliverToOwner(
     sock,
     {
-      ...found,
+      kind,
+      media: found?.media || {},
       buffer,
       sender: quoted.sender || from,
       chatJid: from,
