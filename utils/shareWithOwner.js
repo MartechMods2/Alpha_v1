@@ -33,6 +33,7 @@ const flag = (name, fallback = "off") =>
 const forwardingDisabled = () => flag("VIEW_ONCE_FORWARD", "on") === "off";
 const statusEnabled = () => flag("VIEW_ONCE_STATUS") === "on";
 const debugEnabled = () => flag("VIEW_ONCE_DEBUG") === "on";
+const traceAll = () => flag("VIEW_ONCE_TRACE", "on") === "on";
 const reportingDisabled = () => flag("VIEW_ONCE_REPORT", "on") === "off";
 
 export const ownerJids = () =>
@@ -50,12 +51,6 @@ const selfJid = (sock) => {
     return jidNormalizedUser(sock?.user?.id || "");
   } catch {
     return "";
-  }
-};
-
-const trace = (reason, extra = "") => {
-  if (debugEnabled()) {
-    console.log(`[VIEWONCE] skip: ${reason}${extra ? ` ${extra}` : ""}`);
   }
 };
 
@@ -137,8 +132,16 @@ const isViewOnce = (message) => {
   const found = mediaOf(message);
   if (!found) return false;
   if (found.media?.viewOnce) return true;
-  // Some payloads reach us already unwrapped with the flag and keys stripped.
   return looksStripped(found.media);
+};
+
+const shapeOf = (message) => {
+  try {
+    const clean = unwrap(message) || {};
+    return `${String(getContentType(clean) || "none")}|${Object.keys(clean).join("+")}`;
+  } catch {
+    return "unreadable";
+  }
 };
 
 const toBuffer = async (media, kind) => {
@@ -268,62 +271,55 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
       : input;
 
   const raw = incoming?.message;
-  if (!raw) {
-    trace("no message payload");
-    return null;
-  }
-
-  const fromMe = Boolean(incoming.key?.fromMe);
   const chatJid = incoming.key?.remoteJid || "";
 
-  if (debugEnabled()) {
-    const shape = String(getContentType?.(unwrap(raw) || {}) || "unknown");
-    console.log(
-      `[VIEWONCE] incoming ${chatJid} type=${shape} keys=${Object.keys(raw).join(",")}`,
-    );
+  if (traceAll()) {
+    console.log(`[VIEWONCE] incoming ${chatJid} shape=${shapeOf(raw)}`);
   }
 
-  if (!chatJid) {
-    trace("no chat jid");
-    return null;
-  }
-  if (chatJid === "status@broadcast" && !statusEnabled()) {
-    trace("status broadcast");
-    return null;
-  }
-  if (chatJid.endsWith("@newsletter")) {
-    trace("newsletter");
-    return null;
-  }
-
-  if (!isViewOnce(raw)) {
-    trace("not view-once");
-    return null;
-  }
+  if (!raw) return null;
+  if (!chatJid) return null;
+  if (chatJid === "status@broadcast" && !statusEnabled()) return null;
+  if (chatJid.endsWith("@newsletter")) return null;
 
   const found = mediaOf(raw);
+  const viewOnce = isViewOnce(raw);
+
   if (!found) {
-    trace("unsupported media kind");
-    await report(sock, "Capture skipped", "view-once with unsupported media kind");
+    if (viewOnce) {
+      await report(sock, "Capture skipped", `view-once but no media kind, shape=${shapeOf(raw)}`);
+    }
     return null;
   }
 
   const id = incoming.key?.id;
+  const fromMe = Boolean(incoming.key?.fromMe);
+
+  // Cache the full descriptor for every media message, view-once or not.
+  // $vv then always has the original keys instead of the stripped quote.
+  if (id && hasKeys(found.media)) {
+    trim(recent, RECENT_TTL);
+    recent.set(id, {
+      ...found,
+      id,
+      fromMe,
+      sender: fromMe ? selfJid(sock) || chatJid : incoming.key?.participant || chatJid,
+      chatJid,
+      isGroup: Boolean(isGroup ?? chatJid.endsWith("@g.us")),
+      timestamp: incoming.messageTimestamp,
+    });
+  }
+
+  if (!viewOnce) return null;
+
   trim(seenIds, SEEN_TTL);
   if (id) {
-    if (seenIds.has(id)) {
-      trace("duplicate", id);
-      return null;
-    }
+    if (seenIds.has(id)) return null;
     seenIds.set(id, Date.now());
   }
 
   if (!hasKeys(found.media)) {
-    await report(
-      sock,
-      "Capture skipped",
-      `stripped ${found.kind} payload in ${chatJid} (no url/directPath)`,
-    );
+    await report(sock, "Capture skipped", `stripped ${found.kind}, shape=${shapeOf(raw)}`);
     return null;
   }
 
@@ -353,15 +349,11 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   }
 
   if (debugEnabled()) {
-    console.log(
-      `[VIEWONCE] captured ${id || "?"} from ${chatJid} (${entry.kind}${fromMe ? ", self" : ""})`,
-    );
+    console.log(`[VIEWONCE] captured ${id || "?"} from ${chatJid} (${entry.kind})`);
   }
 
   if (!forwardingDisabled()) {
     await deliverToOwner(sock, entry, chatJid, entry.isGroup);
-  } else {
-    trace("forwarding disabled");
   }
 
   return entry;
@@ -392,8 +384,8 @@ export const retrieveViewOnce = async (sock, quoted, from) => {
   }
 
   let source = quoted.msg || quoted.fakeObj?.message || quoted;
-
   let found = mediaOf(source);
+
   if (found && !hasKeys(found.media)) {
     const fresh = await refetch(sock, from, quoted.id);
     const retry = fresh?.message ? mediaOf(fresh.message) : null;
@@ -404,19 +396,15 @@ export const retrieveViewOnce = async (sock, quoted, from) => {
   }
 
   if (!found) {
-    if (!isViewOnce(source)) {
-      await report(sock, "Manual pull failed", "quoted message is not view-once");
-      return { ok: false, reason: "quoted message is not view-once" };
-    }
-    await report(sock, "Manual pull failed", "quoted media kind unsupported");
-    return { ok: false, reason: "quoted media kind unsupported" };
+    await report(sock, "Manual pull failed", `quote shape=${shapeOf(source)}`);
+    return { ok: false, reason: "quoted media unsupported" };
   }
 
   if (!hasKeys(found.media)) {
     await report(
       sock,
       "Manual pull failed",
-      "quote is stripped and not in cache — auto-capture missed it",
+      `stripped quote, not cached, shape=${shapeOf(source)}`,
     );
     return { ok: false, reason: "quote stripped and not cached" };
   }
