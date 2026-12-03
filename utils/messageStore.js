@@ -2,7 +2,6 @@
 // Baileys needs both to re-request messages it could not decrypt
 // (skmsg / sender-key payloads arrive as an empty shell otherwise).
 const recent = new Map();
-const retry = new Map();
 const MAX = 500;
 
 export const rememberMessage = (msg) => {
@@ -12,12 +11,10 @@ export const rememberMessage = (msg) => {
   while (recent.size > MAX) recent.delete(recent.keys().next().value);
 };
 
-export const getMessage = async (key) => recent.get(key?.id);
+// For Baileys: returns the proto message.
+export const getMessage = async (key) => recent.get(key?.id)?.message;
 
-export const msgRetryCounterCache = {
-  get: (key) => retry.get(key),
-  set: (key, value) => retry.set(key, value),
-  del: (key) => retry.delete(key),
-};
+// For our own refetch: returns the full upsert.
+export const getStored = async (key) => recent.get(key?.id);
 
-export default { rememberMessage, getMessage, msgRetryCounterCache };
+export default { rememberMessage, getMessage, getStored };
