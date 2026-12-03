@@ -9,19 +9,12 @@ export default () => ({
   usage: "vv (reply to a view-once message) | vv status",
   handler: async (sock, msg, from, _args, info) => {
     const body = msg.message || {};
-    const ctx =
-      info?.extendedMessageOriginal ||
-      body.extendedTextMessage?.contextInfo ||
-      body.imageMessage?.contextInfo ||
-      body.videoMessage?.contextInfo ||
-      body.audioMessage?.contextInfo;
-
+    const ctx = info?.extendedMessageOriginal || body.extendedTextMessage?.contextInfo;
     const text = body.conversation || body.extendedTextMessage?.text || "";
 
     if (/\bstatus\b/i.test(text)) {
-      const targets = ownerJids();
       const lines = [
-        `Owner targets: ${targets.length}`,
+        `Owner targets: ${ownerJids().length}`,
         `Forwarding: ${String(process.env.VIEW_ONCE_FORWARD || "on")}`,
         `Reporting: ${String(process.env.VIEW_ONCE_REPORT || "on")}`,
         `Owner var: ${
@@ -41,7 +34,7 @@ export default () => ({
         ? { id: ctx.stanzaId, sender: ctx.participant, msg: ctx.quotedMessage }
         : null);
 
-    const result = await retrieveViewOnce(sock, quoted, from);
+    const result = await retrieveViewOnce(sock, quoted, from, msg);
 
     if (!result.ok) {
       await report(sock, "Manual pull failed", result.reason);
