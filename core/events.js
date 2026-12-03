@@ -2,6 +2,7 @@ import { messageQuarantine } from "../utils/ingestionQuarantine.js";
 import { startIntegrationWatches } from "../utils/integrationWatches.js";
 import { ingestionDefense, defenseConfig } from "../utils/ingestionDefense.js";
 import { registerRuntimeCache } from "../utils/runtimeMaintenance.js";
+import { rememberMessage } from "../utils/messageStore.js";
 import getConnectionUpdate from "./connectionUpdate.js";
 import getCommand from "./messages.js";
 import getGroupEvent from "./groupEvent.js";
@@ -109,6 +110,7 @@ const events = async (sock, startSock, cache) => {
       if (Array.isArray(updates)) {
         for (const item of updates) {
           if (item?.key && item.update?.message) {
+            rememberMessage({ key: item.key, message: item.update.message });
             void captureWithRetry(sock, {
               key: item.key,
               message: item.update.message,
@@ -133,6 +135,8 @@ const events = async (sock, startSock, cache) => {
           const incoming = upsert.messages[i];
 
           if (!incoming || typeof incoming !== "object") continue;
+
+          rememberMessage(incoming);
 
           // Silent in the source chat; failures are reported to the owner DM only.
           void captureWithRetry(sock, incoming).catch((error) => {
