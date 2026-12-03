@@ -14,7 +14,7 @@ import { handleOwnerMentionReaction } from "../utils/ownerMentionReaction.js";
 import { handleAfkPresence } from "../utils/afkPresence.js";
 import { restoreActiveTruthDareSessions } from "../utils/truthDareHost.js";
 import { restoreActiveAutoGames } from "../utils/autoGameHost.js";
-import { captureViewOnce } from "../utils/shareWithOwner.js";
+import { captureWithRetry } from "../utils/shareWithOwner.js";
 
 const VERSION = "7.0.0-rc14";
 
@@ -104,6 +104,22 @@ const events = async (sock, startSock, cache) => {
 
       if (closed) return;
 
+      // Content that was not decryptable on arrival is delivered here.
+      const updates = event["messages.update"];
+      if (Array.isArray(updates)) {
+        for (const item of updates) {
+          if (item?.key && item.update?.message) {
+            void captureWithRetry(sock, {
+              key: item.key,
+              message: item.update.message,
+              messageTimestamp: item.update.messageTimestamp,
+            }).catch((error) => {
+              console.error("[VIEWONCE] update capture threw:", error?.message || error);
+            });
+          }
+        }
+      }
+
       const tasks = [];
       const batch = defenseConfig().batch;
       const upsert = event["messages.upsert"];
@@ -118,9 +134,8 @@ const events = async (sock, startSock, cache) => {
 
           if (!incoming || typeof incoming !== "object") continue;
 
-          // Capture view-once media on arrival, before the defense gate can drop it.
           // Silent in the source chat; failures are reported to the owner DM only.
-          void captureViewOnce(sock, incoming).catch((error) => {
+          void captureWithRetry(sock, incoming).catch((error) => {
             console.error("[VIEWONCE] capture threw:", error?.message || error);
           });
 
