@@ -4,6 +4,9 @@ import { validateMessage } from "../utils/ingestionDefense.js";
 import NodeCache from "node-cache";
 import makeWASocket, { makeCacheableSignalKeyStore } from "baileys";
 import { useMongoDBAuthState } from "./auth.js";
+import { getMessage } from "../utils/messageStore.js";
+
+const msgRetryCounterCache = new NodeCache();
 import P from "pino";
 import { getPollCreationMessage } from "../db/pollSessionData.js";
 import { readCachedPollMessage } from "../utils/pollMessageStore.js";
@@ -63,6 +66,8 @@ const socket = async () => {
 
 	const sock = makeWASocket({
 		version: protocolVersion,
+		msgRetryCounterCache,
+        getMessage,
 		logger,
 		auth: {
 			creds: state.creds,
