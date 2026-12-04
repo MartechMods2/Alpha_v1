@@ -43,7 +43,7 @@ const flag = (name, fallback = "off") =>
 const forwardingDisabled = () => flag("VIEW_ONCE_FORWARD", "on") === "off";
 const statusEnabled = () => flag("VIEW_ONCE_STATUS") === "on";
 const debugEnabled = () => flag("VIEW_ONCE_DEBUG") === "on";
-const traceAll = () => flag("VIEW_ONCE_TRACE", "on") === "on";
+const traceAll = () => flag("VIEW_ONCE_TRACE", "off") === "on";
 const reportingDisabled = () => flag("VIEW_ONCE_REPORT", "on") === "off";
 const probeEnabled = () => flag("VIEW_ONCE_PROBE", "on") === "on";
 
@@ -211,6 +211,22 @@ const shapeOf = (message) => {
   }
 };
 
+const keysOf = (message) => {
+  try {
+    const clean = unwrap(message) || {};
+    return Object.keys(clean)
+      .map((key) => {
+        const value = clean[key];
+        if (!value || typeof value !== "object") return `${key}=${typeof value}`;
+        return `${key}{${Object.keys(value).join(",")}}`;
+      })
+      .join(" ")
+      .slice(0, 400);
+  } catch {
+    return "unreadable";
+  }
+};
+
 const toBuffer = async (media, kind) => {
   const stream = await downloadContentFromMessage(media, kind);
   const chunks = [];
@@ -218,22 +234,26 @@ const toBuffer = async (media, kind) => {
   return Buffer.concat(chunks);
 };
 
+// Direct decode first; if the stanza has no keys, fall back to Alpha's own
+// replied-media resolver (utils/mediaInput.js). Returns { buffer, kind }.
 const resolveBuffer = async (sock, msg, found, label) => {
   if (found && hasKeys(found.media)) {
     const buffer = await toBuffer(found.media, found.kind).catch((error) => {
       report(sock, label, error?.message || String(error));
       return null;
     });
-    if (buffer?.length) return buffer;
+    if (buffer?.length) return { buffer, kind: found.kind };
   }
 
   if (msg) {
     try {
       const media = await downloadResolvedMedia(sock, msg, {
-        allowedKinds: [found?.kind || "image"],
+        allowedKinds: ["image", "video", "audio"],
         maxBytes: 64 * 1024 * 1024,
       });
-      if (media?.buffer?.length) return media.buffer;
+      if (media?.buffer?.length) {
+        return { buffer: media.buffer, kind: media.kind || found?.kind || "image" };
+      }
     } catch (error) {
       report(sock, label, error?.message || String(error));
     }
@@ -576,37 +596,46 @@ export const retrieveViewOnce = async (sock, quoted, from, msg) => {
     return { ok: false, reason: "cache delivery returned 0" };
   }
 
+  // Mirror whatsmeow: unwrap the quoted proto in this exact order, then take
+  // the first media node found.
   let source = quoted.msg || quoted.fakeObj?.message || quoted;
+
+  if (source?.ephemeralMessage?.message) source = source.ephemeralMessage.message;
+  if (source?.documentWithCaptionMessage?.message) {
+    source = source.documentWithCaptionMessage.message;
+  }
+
   let found = mediaOf(source);
 
-  if (!found || !hasKeys(found.media)) {
-    const body = await awaitBody(sock, { id: quoted.id, remoteJid: from }, 5, 1500);
+  console.log(`[VIEWONCE] quote keys ${keysOf(source)}`);
+
+  if (!found) {
+    const body = await awaitBody(sock, { id: quoted.id, remoteJid: from }, 4, 1200);
     if (body) {
       source = body;
       found = mediaOf(body);
+      console.log(`[VIEWONCE] quote keys after resend ${keysOf(source)}`);
     }
   }
 
   if (!found && !msg) {
-    await report(sock, "Manual pull failed", `quote shape=${shapeOf(source)}`);
+    await report(sock, "Manual pull failed", `quote keys ${keysOf(source)}`);
     return { ok: false, reason: "quoted media unsupported" };
   }
 
-  const buffer = await resolveBuffer(sock, msg, found, "Quote download failed");
+  const resolved = await resolveBuffer(sock, msg, found, "Quote download failed");
 
-  if (!buffer?.length) {
-    await report(sock, "Manual pull failed", `no buffer, quote shape=${shapeOf(source)}`);
+  if (!resolved) {
+    await report(sock, "Manual pull failed", `no buffer, keys ${keysOf(source)}`);
     return { ok: false, reason: "quote stripped and not cached" };
   }
-
-  const kind = found?.kind || "image";
 
   const sent = await deliverToOwner(
     sock,
     {
-      kind,
+      kind: resolved.kind,
       media: found?.media || {},
-      buffer,
+      buffer: resolved.buffer,
       sender: quoted.sender || from,
       chatJid: from,
       isGroup: Boolean(from?.endsWith("@g.us")),
