@@ -16,13 +16,13 @@ const RECENT_TTL = 15 * 60_000;
 const REPORT_COOLDOWN = 15_000;
 const REPORT_WINDOW_MAX = 8;
 const PROBE_WINDOW_MAX = 25;
-const RETRY_MAX = 7;
-const RETRY_DELAY = 900;
+const RESEND_TRIES = 8;
+const RESEND_DELAY = 800;
 
 const seenIds = new Map();
 const recent = new Map();
 const lastReport = new Map();
-const retryCount = new Map();
+const waiting = new Set();
 let reportWindow = { count: 0, reset: 0 };
 let probeWindow = { count: 0, reset: 0 };
 
@@ -44,6 +44,8 @@ const debugEnabled = () => flag("VIEW_ONCE_DEBUG") === "on";
 const traceAll = () => flag("VIEW_ONCE_TRACE", "on") === "on";
 const reportingDisabled = () => flag("VIEW_ONCE_REPORT", "on") === "off";
 const probeEnabled = () => flag("VIEW_ONCE_PROBE", "on") === "on";
+
+const normalizeId = (id) => String(id || "").replace(/-\d+$/, "");
 
 export const ownerJids = () =>
   String(process.env.OWNER || process.env.MY_NUMBER || "")
@@ -361,6 +363,40 @@ const refetch = async (sock, from, id) => {
   }
 };
 
+// Ask the server to resend an undecryptable message, then poll for the body.
+// requestPlaceholderResend is the supported path; without it we only poll.
+const awaitBody = async (sock, key, tries = RESEND_TRIES, delay = RESEND_DELAY) => {
+  const from = key?.remoteJid;
+  const id = key?.id;
+  if (!from || !id) return null;
+
+  let asked = false;
+
+  for (let attempt = 0; attempt < tries; attempt++) {
+    if (!asked) {
+      asked = true;
+      if (typeof sock.requestPlaceholderResend === "function") {
+        try {
+          await sock.requestPlaceholderResend({ remoteJid: from, id, fromMe: false });
+          console.log(`[VIEWONCE] placeholder resend requested for ${id}`);
+        } catch (error) {
+          console.error("[VIEWONCE] resend request failed:", error?.message || error);
+        }
+      } else {
+        console.error("[VIEWONCE] socket has no requestPlaceholderResend");
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, delay));
+
+    const fresh = await refetch(sock, from, id);
+    const body = fresh?.message || null;
+    if (body && !isEmptyPayload(body)) return body;
+  }
+
+  return null;
+};
+
 export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   const incoming =
     typeof input === "string"
@@ -402,7 +438,7 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
 
   if (id && hasKeys(found.media)) {
     trim(recent, RECENT_TTL);
-    recent.set(id, {
+    recent.set(normalizeId(id), {
       ...found,
       id,
       fromMe,
@@ -416,9 +452,10 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   if (!viewOnce) return null;
 
   trim(seenIds, SEEN_TTL);
+  const norm = normalizeId(id);
   if (id) {
-    if (seenIds.has(id)) return null;
-    seenIds.set(id, Date.now());
+    if (seenIds.has(norm)) return null;
+    seenIds.set(norm, Date.now());
   }
 
   if (!hasKeys(found.media)) {
@@ -448,7 +485,7 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
 
   if (id) {
     trim(recent, RECENT_TTL);
-    recent.set(id, entry);
+    recent.set(norm, entry);
   }
 
   if (debugEnabled()) {
@@ -466,41 +503,26 @@ export const captureWithRetry = async (sock, incoming) => {
   const result = await captureViewOnce(sock, incoming);
   if (result) return result;
 
-  const id = incoming?.key?.id;
-  const from = incoming?.key?.remoteJid;
-  if (!id || !from) return null;
-  if (from.endsWith("@newsletter")) return null;
+  const key = incoming?.key;
+  if (!key?.id || !key?.remoteJid) return null;
+  if (key.remoteJid.endsWith("@newsletter")) return null;
   if (!isEmptyPayload(incoming.message)) return null;
 
-  const attempt = (retryCount.get(id) || 0) + 1;
+  const norm = normalizeId(key.id);
+  if (waiting.has(norm)) return null;
+  waiting.add(norm);
 
-  if (attempt > RETRY_MAX) {
-    retryCount.delete(id);
-    await report(sock, "Empty payload", `${from} id=${id} after ${RETRY_MAX} retries`);
+  console.log(`[VIEWONCE] empty shell ${key.id}, waiting for resend`);
+
+  const body = await awaitBody(sock, key).finally(() => waiting.delete(norm));
+
+  if (!body) {
+    await report(sock, "Empty payload", `${key.remoteJid} id=${key.id} no resend after ${RESEND_TRIES} polls`);
     return null;
   }
 
-  retryCount.set(id, attempt);
-
-  setTimeout(async () => {
-    try {
-      const fresh = await refetch(sock, from, id);
-      const body = fresh?.message || null;
-
-      if (body && !isEmptyPayload(body)) {
-        retryCount.delete(id);
-        console.log(`[VIEWONCE] body recovered on retry ${attempt} for ${id}`);
-        await captureViewOnce(sock, { ...incoming, message: body });
-        return;
-      }
-
-      await captureWithRetry(sock, incoming);
-    } catch (error) {
-      console.error("[VIEWONCE] Retry failed:", error?.message || error);
-    }
-  }, RETRY_DELAY);
-
-  return null;
+  console.log(`[VIEWONCE] body recovered for ${key.id}`);
+  return captureViewOnce(sock, { ...incoming, message: body });
 };
 
 export const retrieveViewOnce = async (sock, quoted, from, msg) => {
@@ -510,7 +532,7 @@ export const retrieveViewOnce = async (sock, quoted, from, msg) => {
   }
 
   trim(recent, RECENT_TTL);
-  const cached = quoted.id ? recent.get(quoted.id) : null;
+  const cached = quoted.id ? recent.get(normalizeId(quoted.id)) : null;
 
   if (cached) {
     const sent = await deliverToOwner(sock, { ...cached, trigger: "manual" }, from);
@@ -521,12 +543,16 @@ export const retrieveViewOnce = async (sock, quoted, from, msg) => {
   let source = quoted.msg || quoted.fakeObj?.message || quoted;
   let found = mediaOf(source);
 
-  if (found && !hasKeys(found.media)) {
-    const fresh = await refetch(sock, from, quoted.id);
-    const retry = fresh?.message ? mediaOf(fresh.message) : null;
-    if (retry && hasKeys(retry.media)) {
-      found = retry;
-      source = fresh.message;
+  if (!found || !hasKeys(found.media)) {
+    const body = await awaitBody(
+      sock,
+      { id: quoted.id, remoteJid: from },
+      5,
+      800,
+    );
+    if (body) {
+      source = body;
+      found = mediaOf(body);
     }
   }
 
