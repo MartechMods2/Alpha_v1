@@ -17,7 +17,7 @@ const REPORT_COOLDOWN = 15_000;
 const REPORT_WINDOW_MAX = 8;
 const PROBE_WINDOW_MAX = 25;
 const RESEND_TRIES = 8;
-const RESEND_DELAY = 800;
+const RESEND_DELAY = 2000;
 
 const seenIds = new Map();
 const recent = new Map();
@@ -25,6 +25,8 @@ const lastReport = new Map();
 const waiting = new Set();
 let reportWindow = { count: 0, reset: 0 };
 let probeWindow = { count: 0, reset: 0 };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const trim = (map, ttl, max = 400) => {
   const now = Date.now();
@@ -363,31 +365,61 @@ const refetch = async (sock, from, id) => {
   }
 };
 
+// Raw retry receipt: the same node Baileys' own sendRetryRequest builds.
+const sendRetry = async (sock, key, count) => {
+  if (typeof sock.sendNode !== "function") return false;
+
+  const attrs = { id: key.id, to: key.remoteJid, type: "retry" };
+  if (key.participant) attrs.participant = key.participant;
+
+  try {
+    await sock.sendNode({
+      tag: "receipt",
+      attrs,
+      content: [
+        {
+          tag: "retry",
+          attrs: {
+            count: String(count),
+            id: key.id,
+            t: String(Math.floor(Date.now() / 1000)),
+            v: "1",
+          },
+        },
+      ],
+    });
+    return true;
+  } catch (error) {
+    console.error("[VIEWONCE] retry receipt failed:", error?.message || error);
+    return false;
+  }
+};
+
 // Ask the server to resend an undecryptable message, then poll for the body.
-// requestPlaceholderResend is the supported path; without it we only poll.
 const awaitBody = async (sock, key, tries = RESEND_TRIES, delay = RESEND_DELAY) => {
   const from = key?.remoteJid;
   const id = key?.id;
   if (!from || !id) return null;
 
-  let asked = false;
-
-  for (let attempt = 0; attempt < tries; attempt++) {
-    if (!asked) {
-      asked = true;
-      if (typeof sock.requestPlaceholderResend === "function") {
-        try {
-          await sock.requestPlaceholderResend({ remoteJid: from, id, fromMe: false });
-          console.log(`[VIEWONCE] placeholder resend requested for ${id}`);
-        } catch (error) {
-          console.error("[VIEWONCE] resend request failed:", error?.message || error);
-        }
-      } else {
-        console.error("[VIEWONCE] socket has no requestPlaceholderResend");
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    if (attempt === 1 && typeof sock.requestPlaceholderResend === "function") {
+      try {
+        await sock.requestPlaceholderResend({
+          remoteJid: from,
+          id,
+          fromMe: false,
+          participant: key.participant,
+        });
+        console.log(`[VIEWONCE] placeholder resend requested for ${id}`);
+      } catch (error) {
+        console.error("[VIEWONCE] resend request failed:", error?.message || error);
       }
+    } else {
+      const sent = await sendRetry(sock, key, attempt);
+      if (sent) console.log(`[VIEWONCE] retry receipt ${attempt} sent for ${id}`);
     }
 
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await sleep(delay);
 
     const fresh = await refetch(sock, from, id);
     const body = fresh?.message || null;
@@ -512,12 +544,16 @@ export const captureWithRetry = async (sock, incoming) => {
   if (waiting.has(norm)) return null;
   waiting.add(norm);
 
-  console.log(`[VIEWONCE] empty shell ${key.id}, waiting for resend`);
+  console.log(`[VIEWONCE] empty shell ${key.id}, requesting resend`);
 
   const body = await awaitBody(sock, key).finally(() => waiting.delete(norm));
 
   if (!body) {
-    await report(sock, "Empty payload", `${key.remoteJid} id=${key.id} no resend after ${RESEND_TRIES} polls`);
+    await report(
+      sock,
+      "Empty payload",
+      `${key.remoteJid} id=${key.id} no resend after ${RESEND_TRIES} attempts`,
+    );
     return null;
   }
 
@@ -544,12 +580,7 @@ export const retrieveViewOnce = async (sock, quoted, from, msg) => {
   let found = mediaOf(source);
 
   if (!found || !hasKeys(found.media)) {
-    const body = await awaitBody(
-      sock,
-      { id: quoted.id, remoteJid: from },
-      5,
-      800,
-    );
+    const body = await awaitBody(sock, { id: quoted.id, remoteJid: from }, 5, 1500);
     if (body) {
       source = body;
       found = mediaOf(body);
