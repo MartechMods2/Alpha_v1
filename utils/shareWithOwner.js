@@ -131,7 +131,7 @@ const probe = async (sock, chatJid, raw) => {
   if (!keys.length) return;
   if (keys.every((key) => PROBE_QUIET.has(key))) return;
 
-  const detail = describe(raw);
+  const detail = `${describe(raw)} ${stubOf(raw)}`.trim();
   console.log(`[VIEWONCE] probe ${chatJid} ${detail}`);
   if (reportingDisabled()) return;
 
@@ -225,6 +225,16 @@ const keysOf = (message) => {
   } catch {
     return "unreadable";
   }
+};
+
+const stubOf = (message) => {
+  if (!message) return "";
+  const type = message.messageStubType;
+  const params = Array.isArray(message.messageStubParameters)
+    ? message.messageStubParameters.join("; ")
+    : message.messageStubParameters;
+  if (!type && !params) return "";
+  return `stub=${type ?? "?"} params=${String(params || "").slice(0, 160)}`;
 };
 
 const toBuffer = async (media, kind) => {
@@ -387,7 +397,10 @@ const refetch = async (sock, from, id) => {
 
 // Raw retry receipt: the same node Baileys' own sendRetryRequest builds.
 const sendRetry = async (sock, key, count) => {
-  if (typeof sock.sendNode !== "function") return false;
+  if (typeof sock.sendNode !== "function") {
+    if (count === 2) console.error("[VIEWONCE] socket has no sendNode; retry receipt skipped");
+    return false;
+  }
 
   const attrs = { id: key.id, to: key.remoteJid, type: "retry" };
   if (key.participant) attrs.participant = key.participant;
@@ -572,7 +585,7 @@ export const captureWithRetry = async (sock, incoming) => {
     await report(
       sock,
       "Empty payload",
-      `${key.remoteJid} id=${key.id} no resend after ${RESEND_TRIES} attempts`,
+      `${key.remoteJid} id=${key.id} no resend after ${RESEND_TRIES} attempts ${stubOf(incoming.message)}`,
     );
     return null;
   }
