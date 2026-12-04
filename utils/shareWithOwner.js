@@ -8,12 +8,14 @@ const MEDIA_KINDS = {
   imageMessage: "image",
   videoMessage: "video",
   audioMessage: "audio",
+  ptvMessage: "video",
 };
 
 const SEEN_TTL = 10 * 60_000;
 const RECENT_TTL = 15 * 60_000;
 const REPORT_COOLDOWN = 15_000;
 const REPORT_WINDOW_MAX = 8;
+const PROBE_WINDOW_MAX = 25;
 const RETRY_MAX = 7;
 const RETRY_DELAY = 900;
 
@@ -22,6 +24,7 @@ const recent = new Map();
 const lastReport = new Map();
 const retryCount = new Map();
 let reportWindow = { count: 0, reset: 0 };
+let probeWindow = { count: 0, reset: 0 };
 
 const trim = (map, ttl, max = 400) => {
   const now = Date.now();
@@ -40,6 +43,7 @@ const statusEnabled = () => flag("VIEW_ONCE_STATUS") === "on";
 const debugEnabled = () => flag("VIEW_ONCE_DEBUG") === "on";
 const traceAll = () => flag("VIEW_ONCE_TRACE", "on") === "on";
 const reportingDisabled = () => flag("VIEW_ONCE_REPORT", "on") === "off";
+const probeEnabled = () => flag("VIEW_ONCE_PROBE", "on") === "on";
 
 export const ownerJids = () =>
   String(process.env.OWNER || process.env.MY_NUMBER || "")
@@ -59,13 +63,23 @@ const selfJid = (sock) => {
   }
 };
 
+const sendOwnerText = async (sock, text) => {
+  const targets = ownerJids();
+  if (!targets.length) return;
+  for (const jid of targets) {
+    try {
+      await sock.sendMessage(jid, { text });
+    } catch (error) {
+      console.error("[VIEWONCE] Report send failed:", error?.message || error);
+    }
+  }
+};
+
 export const report = async (sock, reason, detail = "") => {
   console.error(`[VIEWONCE] ${reason}${detail ? `: ${detail}` : ""}`);
 
   if (reportingDisabled()) return;
-
-  const targets = ownerJids();
-  if (!targets.length) {
+  if (!ownerJids().length) {
     console.error("[VIEWONCE] Cannot report: OWNER / MY_NUMBER not set.");
     return;
   }
@@ -81,15 +95,50 @@ export const report = async (sock, reason, detail = "") => {
   lastReport.set(reason, now);
   reportWindow.count++;
 
-  const text = `⚠️ *VIEW ONCE*\n│ ${reason}${detail ? `\n│ ${detail}` : ""}`;
+  await sendOwnerText(sock, `⚠️ *VIEW ONCE*\n│ ${reason}${detail ? `\n│ ${detail}` : ""}`);
+};
 
-  for (const jid of targets) {
-    try {
-      await sock.sendMessage(jid, { text });
-    } catch (error) {
-      console.error("[VIEWONCE] Report send failed:", error?.message || error);
-    }
+const PROBE_QUIET = new Set([
+  "conversation",
+  "extendedTextMessage",
+  "reactionMessage",
+  "protocolMessage",
+  "messageContextInfo",
+  "senderKeyDistributionMessage",
+  "pollUpdateMessage",
+  "pollCreationMessage",
+  "pollCreationMessageV2",
+  "pollCreationMessageV3",
+]);
+
+const describe = (raw) =>
+  Object.keys(raw)
+    .map((key) => {
+      const value = raw[key];
+      if (!value || typeof value !== "object") return `${key}=${typeof value}`;
+      return `${key}{${Object.keys(value).join(",")}}`;
+    })
+    .join(" ")
+    .slice(0, 400);
+
+const probe = async (sock, chatJid, raw) => {
+  if (!probeEnabled() || !raw) return;
+  const keys = Object.keys(raw);
+  if (!keys.length) return;
+  if (keys.every((key) => PROBE_QUIET.has(key))) return;
+
+  const detail = describe(raw);
+  console.log(`[VIEWONCE] probe ${chatJid} ${detail}`);
+  if (reportingDisabled()) return;
+
+  const now = Date.now();
+  if (now > probeWindow.reset) {
+    probeWindow = { count: 0, reset: now + 60_000 };
   }
+  if (probeWindow.count >= PROBE_WINDOW_MAX) return;
+  probeWindow.count++;
+
+  await sendOwnerText(sock, `🔍 *PROBE*\n│ ${chatJid}\n│ ${detail}`);
 };
 
 const unwrap = (message) => {
@@ -165,8 +214,6 @@ const toBuffer = async (media, kind) => {
   return Buffer.concat(chunks);
 };
 
-// Direct decode first; if the stanza has no keys, fall back to Alpha's own
-// replied-media resolver (utils/mediaInput.js), which handles the quote path.
 const resolveBuffer = async (sock, msg, found, label) => {
   if (found && hasKeys(found.media)) {
     const buffer = await toBuffer(found.media, found.kind).catch((error) => {
@@ -333,6 +380,8 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
     console.log(`[VIEWONCE] incoming ${chatJid} shape=${shapeOf(raw)}`);
   }
 
+  if (raw && chatJid) await probe(sock, chatJid, raw);
+
   if (!raw) return null;
   if (!chatJid) return null;
   if (chatJid === "status@broadcast" && !statusEnabled()) return null;
@@ -413,9 +462,6 @@ export const captureViewOnce = async (sock, input, isGroup, wrapper) => {
   return entry;
 };
 
-// Empty payloads arrive before the body is decryptable. Baileys sends a retry
-// receipt when the socket has a msgRetryCounterCache; the sender then resends
-// the message with the real body. Poll the store until it lands.
 export const captureWithRetry = async (sock, incoming) => {
   const result = await captureViewOnce(sock, incoming);
   if (result) return result;
@@ -423,17 +469,14 @@ export const captureWithRetry = async (sock, incoming) => {
   const id = incoming?.key?.id;
   const from = incoming?.key?.remoteJid;
   if (!id || !from) return null;
+  if (from.endsWith("@newsletter")) return null;
   if (!isEmptyPayload(incoming.message)) return null;
 
   const attempt = (retryCount.get(id) || 0) + 1;
 
   if (attempt > RETRY_MAX) {
     retryCount.delete(id);
-    await report(
-      sock,
-      "Empty payload",
-      `${from} id=${id} after ${RETRY_MAX} retries (sender offline or no retry support)`,
-    );
+    await report(sock, "Empty payload", `${from} id=${id} after ${RETRY_MAX} retries`);
     return null;
   }
 
