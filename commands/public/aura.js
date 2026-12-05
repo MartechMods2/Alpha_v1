@@ -196,7 +196,7 @@ const handler = async (sock, msg, from, args, info) => {
       if (args[0] === "budget") {
         if (args.length !== 1) throw new AuraUserError("Use $aura gift budget.");
         const budget = await aura.giftBudget(actor);
-        return reply(`🎁 Creator group-gift budget · ${budget.day} (Lagos)\n${budget.remaining.toLocaleString("en-US")} / ${budget.limit.toLocaleString("en-US")} Aura remaining.\n$aura gift @all 500000 — 500,000 each, group preview. No Aura sent without confirmation.`);
+        return reply(`🎁 Creator group-gift budget · ${budget.day} (Lagos)\nUnlimited — Bot Owner.\n$aura gift @all 500000 — 500,000 each, group preview. No Aura sent without confirmation.`);
       }
       if (!info.isGroup)
         throw new AuraUserError("Gift @all is available only inside a group.");
@@ -214,7 +214,7 @@ const handler = async (sock, msg, from, args, info) => {
           icon: "🎁", title: "GROUP AURA GIFT · PREVIEW",
           lines: [
             `${r.count} members × ${r.amount.toLocaleString("en-US")} Aura = ${r.total.toLocaleString("en-US")} Aura`,
-            `Excluded: Alpha and creator (${roster.excluded} roster records). Daily budget remaining: ${r.remaining.toLocaleString("en-US")}.`,
+            `Excluded: Alpha and creator (${roster.excluded} roster records). Budget: Unlimited — Bot Owner.`,
             "No Aura sent yet. All recipients are credited together, or nobody is. Preview expires in 5 minutes; roster changes require a new preview.",
             "No mass mentions or private-message flood. Each member gets a private history receipt.",
           ],
@@ -222,7 +222,7 @@ const handler = async (sock, msg, from, args, info) => {
         }));
       }
       const r = await aura.giftGroup(actor, from, roster.targets, args[1], event);
-      return reply(`🎁 ${r.duplicate ? "Already processed — no extra Aura sent" : "Group gift complete"}\n${r.count} members received ${r.reward.toLocaleString("en-US")} Aura each. Total: ${r.total.toLocaleString("en-US")}.\nBudget remaining at receipt: ${r.remaining.toLocaleString("en-US")} Aura.\nReceipt: ${r.receipt}\nMembers: $aura to see your balance; $aura history for your private receipt.`);
+      return reply(`🎁 ${r.duplicate ? "Already processed — no extra Aura sent" : "Group gift complete"}\n${r.count} members received ${r.reward.toLocaleString("en-US")} Aura each. Total: ${r.total.toLocaleString("en-US")}.\nBudget: Unlimited — Bot Owner.\nReceipt: ${r.receipt}\nMembers: $aura to see your balance; $aura history for your private receipt.`);
     }
     if (cmd === "auraname") {
       if (!args.length)
@@ -737,7 +737,7 @@ const handler = async (sock, msg, from, args, info) => {
         return info.sendMessageWTyping(
           from,
           {
-            text: `@${target.split("@")[0]} gets ${principal} Aura; fee ${fee}; total debit ${principal + fee}. Repeat with --confirm to proceed. ${owner ? "Creator gift/coupon budget: 500,000 daily." : "Daily principal limit: 20,000."}`,
+            text: `@${target.split("@")[0]} gets ${principal} Aura; fee ${fee}; total debit ${principal + fee}. Repeat with --confirm to proceed. ${owner ? "Creator gift/coupon budget: Unlimited — Bot Owner." : "Daily principal limit: 20,000."}`,
             mentions: [target],
           },
           { quoted: msg },

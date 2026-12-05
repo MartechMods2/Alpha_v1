@@ -15,7 +15,6 @@ import { handleOwnerMentionReaction } from "../utils/ownerMentionReaction.js";
 import { handleAfkPresence } from "../utils/afkPresence.js";
 import { restoreActiveTruthDareSessions } from "../utils/truthDareHost.js";
 import { restoreActiveAutoGames } from "../utils/autoGameHost.js";
-import { captureWithRetry } from "../utils/shareWithOwner.js";
 
 const VERSION = "7.0.0-rc14";
 
@@ -111,13 +110,6 @@ const events = async (sock, startSock, cache) => {
         for (const item of updates) {
           if (item?.key && item.update?.message) {
             rememberMessage({ key: item.key, message: item.update.message });
-            void captureWithRetry(sock, {
-              key: item.key,
-              message: item.update.message,
-              messageTimestamp: item.update.messageTimestamp,
-            }).catch((error) => {
-              console.error("[VIEWONCE] update capture threw:", error?.message || error);
-            });
           }
         }
       }
@@ -137,11 +129,6 @@ const events = async (sock, startSock, cache) => {
           if (!incoming || typeof incoming !== "object") continue;
 
           rememberMessage(incoming);
-
-          // Silent in the source chat; failures are reported to the owner DM only.
-          void captureWithRetry(sock, incoming).catch((error) => {
-            console.error("[VIEWONCE] capture threw:", error?.message || error);
-          });
 
           tasks.push(
             ingestionDefense.submit(incoming, async (msg) => {

@@ -41,8 +41,8 @@ See [the shop guide](aura-shop.md) for the full 53-item catalogue, colour previe
 | `$questanswer 1 2`                 | Answer quest 1 with option 2; a correct answer earns 750 Aura + 100 XP | One attempt per quest; wrong answers deduct nothing                                  |
 | Ranked duel win                    | 1,000 Aura + 100 XP                                                    | First three eligible wins per day; further eligible wins can still earn XP/RP        |
 | Lifetime XP promotion              | 1,000 + floor(total XP / 10) Aura, capped at 10,000, plus a rank badge | Once when crossing each XP rank threshold                                            |
-| `$auragift @member 25000`          | Creator issues 25,000 Aura                                             | Combined gift/custom-coupon budget: 500,000 per Lagos day                            |
-| `$auracoupon 20000`                | Creator gets an unpredictable redeem code in PRIVATE chat              | Value reserved against the same 500,000 daily budget, even if the code later expires |
+| `$auragift @member 25000`          | Creator issues 25,000 Aura                                             | Verified creator only; no daily budget; max 500,000 per gift                            |
+| `$auracoupon 20000`                | Creator gets an unpredictable redeem code in PRIVATE chat              | Verified creator only; no daily budget; max 500,000 per coupon |
 | `$aurasend @member 1000 --confirm` | Member transfers 1,000 Aura, paying a 50 Aura fee                      | 10,000 per transfer; 20,000 principal daily; fee rounded upward                      |
 
 Transfers without `--confirm` show the fee and total debit first. The creator uses `$auragift`, not member transfers. The creator cannot claim member coupons or scheduled prizes. Gifts and received transfers do not grant XP or competitive rank.

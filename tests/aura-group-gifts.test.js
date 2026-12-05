@@ -54,7 +54,7 @@ test("group preview spends nothing and confirmation credits everyone with privat
   assert.equal((await engine.profile(a)).balance, 0);
   const r = await engine.giftGroup(owner, group, [b, a], "50000", "gift");
   assert.equal(r.total, 100000);
-  assert.equal(r.remaining, 511900000);
+  assert.equal(r.remaining, null);
   assert.equal((await engine.profile(a)).balance, 50000);
   assert.equal((await engine.profile(b)).balance, 50000);
   const receipt = await store.get("AuraLedger", r.receipt);
@@ -97,16 +97,16 @@ test("same confirmation replay and concurrent confirmations pay only once", asyn
   assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
   assert.equal((await engine.profile(a)).balance, 100000);
 });
-test("creator can give 500,000 each independently of the personal coupon budget", async () => {
+test("creator can repeat individual and group gifts without a daily budget", async () => {
   const { engine } = await enabled();
   await engine.gift(owner, a, 500000, "personal");
   await engine.previewGroupGift(owner, group, [a,b], 500000);
   const result = await engine.giftGroup(owner, group, [a,b], 500000, "all");
   assert.equal(result.total, 1000000);
-  assert.equal(result.remaining, 511000000);
+  assert.equal(result.remaining, null);
   assert.equal((await engine.profile(a)).balance, 1000000);
   assert.equal((await engine.profile(b)).balance, 500000);
-  await assert.rejects(engine.gift(owner, b, 1, "over"), /budget/);
+  await engine.gift(owner, b, 1, "over");
   await assert.rejects(engine.previewGroupGift(owner, group, [a,b], 500001));
 });
 test("recipient wallet cap includes held fees and aborts the entire group gift", async () => {
@@ -116,7 +116,7 @@ test("recipient wallet cap includes held fees and aborts the entire group gift",
   await engine.previewGroupGift(owner, group, [a,b], 1);
   await assert.rejects(engine.giftGroup(owner, group, [a,b], 1, "capped"), /balance limit/);
   assert.equal((await engine.profile(a)).balance, 0);
-  assert.equal((await engine.giftBudget(owner)).remaining, 512000000);
+  assert.equal((await engine.giftBudget(owner)).remaining, null);
   assert.equal((await engine.history(a)).length, 0);
 });
 test("owner identity, positive amount, group, bounded roster and enabled economy are required", async () => {
@@ -128,9 +128,9 @@ test("owner identity, positive amount, group, bounded roster and enabled economy
   await assert.rejects(engine.previewGroupGift(owner, group, Array(1025).fill(a), 1), /1,024/);
   await store.put("AuraSettings", { _id: "economy", enabled: false });
   await assert.rejects(engine.previewGroupGift(owner, group, [a], 1), /OFF/);
-  assert.equal((await engine.giftBudget(owner)).remaining, 512000000);
+  assert.equal((await engine.giftBudget(owner)).remaining, null);
 });
-test("activation changes and budget races are checked again on confirmation", async () => {
+test("activation is checked on confirmation and legacy daily budgets do not restrict the owner", async () => {
   const { engine, store } = await enabled();
   await store.put("AuraLimits", { _id: key("group-gift-budget", "2026-10-20"), total: 511500000 });
   await engine.previewGroupGift(owner, group, [a], 300000);
@@ -142,8 +142,8 @@ test("activation changes and budget races are checked again on confirmation", as
     engine.giftGroup(owner, group, [a], 300000, "one"),
     engine.giftGroup(owner, "99999@g.us", [b], 300000, "two"),
   ]);
-  assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
-  assert.equal((await engine.giftBudget(owner)).remaining, 200000);
+  assert.equal(r.filter((x) => x.status === "fulfilled").length, 2);
+  assert.equal((await engine.giftBudget(owner)).remaining, null);
 });
 
 test("LID-only rosters use known mappings with bounded lookup concurrency", async () => {
@@ -170,7 +170,7 @@ test("named profile art adds a readable label strip and preserves the accessible
   assert.equal(second.height, first.height + 68);
   assert.equal(named.caption, "Member: Ana & Co");
 });
-test("database failure after batch wallet writes rolls back balances, budget and preview consumption", async () => {
+test("database failure after batch wallet writes rolls back balances and preview consumption", async () => {
   const { engine, store } = await enabled();
   await engine.previewGroupGift(owner, group, [a,b], 1);
   const original = store.transaction.bind(store);
@@ -193,23 +193,44 @@ test("database failure after batch wallet writes rolls back balances, budget and
   await assert.rejects(engine.giftGroup(owner, group, [a,b], 1, "failed"), /simulated/);
   assert.equal((await engine.profile(a)).balance, 0);
   assert.equal((await engine.profile(b)).balance, 0);
-  assert.equal((await engine.giftBudget(owner)).remaining, 512000000);
+  assert.equal((await engine.giftBudget(owner)).remaining, null);
   store.transaction = original;
   await engine.giftGroup(owner, group, [a,b], 1, "retry");
   assert.equal((await engine.profile(a)).balance, 1);
 });
-test("maximum roster receives 500,000 each, exhausted budget blocks new gifts and resets next Lagos day", async () => {
+test("maximum roster receives 500,000 each and owner can gift again without waiting", async () => {
   const { engine, advance } = await enabled();
   const targets = Array.from({length:1024}, (_,i) => `2349${String(i).padStart(8,"0")}@s.whatsapp.net`);
   const preview = await engine.previewGroupGift(owner, group, targets, 500000);
   assert.equal(preview.total,512000000);
   const paid = await engine.giftGroup(owner, group, targets, 500000, "maximum");
-  assert.equal(paid.count,1024); assert.equal(paid.remaining,0);
+  assert.equal(paid.count,1024); assert.equal(paid.remaining, null);
   assert.equal((await engine.profile(targets[0])).balance,500000);
   assert.equal((await engine.profile(targets[1023])).balance,500000);
   const replay = await engine.giftGroup(owner, group, targets, 500000, "maximum");
   assert.equal(replay.duplicate,true);
-  await assert.rejects(engine.previewGroupGift(owner, group, [a], 1), /budget remaining: 0/);
+  await engine.previewGroupGift(owner, group, [a], 1);
+  await engine.giftGroup(owner, group, [a], 1, "after-maximum");
+  assert.equal((await engine.profile(a)).balance, 1);
   advance(1);
-  assert.equal((await engine.giftBudget(owner)).remaining,512000000);
+  assert.equal((await engine.giftBudget(owner)).remaining, null);
+});
+
+test("only the verified owner sees unlimited budget and legacy exhausted budgets are ignored", async () => {
+  const { engine, store } = await enabled();
+  for (const type of ["gift-budget", "group-gift-budget"])
+    await store.put("AuraLimits", { _id: key(type, "2026-10-20"), total: 512000000 });
+  assert.equal((await engine.giftBudget(owner)).unlimited, true);
+  await assert.rejects(engine.giftBudget(a), /creator/);
+  await assert.rejects(engine.gift(a, b, 1, "member-gift"), /creator/);
+  await assert.rejects(engine.createCoupon(a, 1, "member-coupon"), /creator/);
+  for (let i = 0; i < 3; i++) {
+    await engine.gift(owner, a, 500000, "unlimited-gift-" + i);
+    await engine.createCoupon(owner, 500000, "unlimited-coupon-" + i);
+  }
+  assert.equal((await engine.profile(a)).balance, 1500000);
+  await engine.previewGroupGift(owner, group, [a], 500000);
+  await engine.giftGroup(owner, group, [a], 500000, "legacy-exhausted");
+  assert.equal((await engine.profile(a)).balance, 2000000);
+  assert.equal((await store.get("AuraLimits", key("gift-budget", "2026-10-20"))).total, 512000000);
 });

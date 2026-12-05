@@ -25,7 +25,7 @@ $aura shop — illustrated catalogue, highest price first
 $aura evo — ranks, prices and permanent rewards
 
 *SHARE & CONNECT*
-$aura send @member 1000 — preview; add --confirm to send. Member fee: 5%; max 10,000 per transfer / 20,000 daily. Creator gifts use the existing 500,000 daily budget, without a fee.
+$aura send @member 1000 — preview; add --confirm to send. Member fee: 5%; max 10,000 per transfer / 20,000 daily. Creator gifts have no daily budget and no fee (max 500,000 per gift).
 $aura shop gift @member byte-fox — preview; add --confirm to gift ONE owned item. No fee. Ten item gifts daily. Recipient needs space and XP/Evo requirements. Prestige rewards, ranks, badges and cards cannot be given away. Pet bond stays with its earner.
 $aura thanks @member — thank three different members daily. Thanks from ten different members grants Community Favourite. Gifts to five different members grants Community Giver. These badges grant no Aura or XP.
 
@@ -83,6 +83,6 @@ Ranked seasons follow Lagos calendar months. On the first next-season result, RP
 *PENALTIES & APPEALS*
 Only the creator reviews Aura penalties. First incident per Lagos day: warning, no deduction. Later reviewed incidents: up to 1,000 each, capped at 5,000 requested penalty Aura daily; balance never goes negative. Each financial penalty removes 10 conduct points. $daily restores 1 conduct point, up to 100. Below 60 blocks scored duels; below 40 blocks paid features.
 No Aura fines for being quiet, normal losses, wrong quiz answers or failed APIs. No random theft or cash betting. Existing moderation rules still apply.
-Receipts are sent privately. $auraappeal RECEIPT <reason> requests review; the creator can reverse mistaken penalties once. Creator gifts/custom coupons share a 500,000-Aura daily budget.
+Receipts are sent privately. $auraappeal RECEIPT <reason> requests review; the creator can reverse mistaken penalties once. Only the verified creator has unlimited daily gifting and custom coupons; each gift/coupon is capped at 500,000.
 
 When Aura is OFF, normal commands use their ordinary permissions/quotas without Aura fees. New Aura rewards, purchases, transfers, duels and drops pause; balances remain saved. Already-running requests may finish and settle; stale reservations are refunded. $aurasystem status checks activation.
