@@ -739,7 +739,7 @@ test("owner group gifts require fresh roster, preview and confirmation; duplicat
       "12345@g.us", args, { senderJid: owner, command: "aura", isGroup: true,
         sendMessageWTyping: async (to, payload) => sent.push({ to, ...payload }) });
     await run(["gift", "budget"]);
-    assert.match(sent.at(-1).text, /500,000/);
+    assert.match(sent.at(-1).text, /Unlimited — Bot Owner/);
     await run(["gift", "@all", "50000", "--confirm"]);
     assert.match(sent.at(-1).text, /Preview/);
     assert.equal((await fixture.engine.profile(a)).balance, 0);

@@ -141,26 +141,13 @@ export function createAuraEngine(
       rosterHash: key("group-gift-roster", recipients),
       previewId: key("group-gift-preview", actor, chat) };
   };
-  const giftBudget = async (tx, total, count = 1) => {
-    const id = key("group-gift-budget", dayKey(now()));
-    const row = (await tx.get("AuraLimits", id)) || { _id: id, total: 0 };
-    if (!Number.isSafeInteger(row.total) || row.total < 0 || row.total > 512000000)
-      throw new AuraUserError("Gift budget accounting requires owner review.");
-    const remaining = Math.max(0, 512000000 - row.total);
-    if (total > remaining)
-      throw new AuraUserError(`Gift needs ${total} Aura; daily budget remaining: ${remaining}. Maximum per member for ${count} recipients: ${Math.floor(remaining / count)} Aura. Group gifts have a separate 512,000,000 Aura budget per Lagos day; individual gifts and coupons keep their existing budget.`);
-    return { row, remaining };
-  };
 
   return {
     owned,
     giftBudget: async (actor) => {
       requireUser(actor);
       if (!owned(actor)) throw new AuraUserError("Only the configured creator can view the gift budget.");
-      return store.transaction(async (tx) => {
-        const { remaining } = await giftBudget(tx, 0);
-        return { remaining, limit: 512000000, day: dayKey(now()) };
-      });
+      return { unlimited: true, remaining: null, limit: null, day: dayKey(now()) };
     },
     setNickname: (actor, value, event) =>
       mutate(["nickname", actor, event], actor, async (_tx, w) => {
@@ -177,13 +164,12 @@ export function createAuraEngine(
       return store.transaction(async (tx) => {
         if ((await tx.get("AuraSettings", "economy"))?.enabled !== true)
           throw new AuraUserError("Aura is OFF. Group gifts are paused.");
-        const { remaining } = await giftBudget(tx, plan.total, plan.recipients.length);
         const expiresAt = new Date(+now() + 5 * 60000);
         await tx.put("AuraSettings", { _id: plan.previewId, actor, chat,
           amount: plan.amount, total: plan.total, rosterHash: plan.rosterHash,
           state: "pending", expiresAt, updatedAt: now() });
         return { count: plan.recipients.length, amount: plan.amount,
-          total: plan.total, remaining, expiresAt };
+          total: plan.total, unlimited: true, remaining: null, expiresAt };
       });
     },
     giftGroup: (actor, chat, targets, value, event) =>
@@ -196,7 +182,6 @@ export function createAuraEngine(
             !isUnexpired(preview.expiresAt, now()) ||
             preview.amount !== plan.amount || preview.rosterHash !== plan.rosterHash)
           throw new AuraUserError("Preview expired, was used, or the group changed. Run $aura gift @all AMOUNT again without --confirm.");
-        const { row: budget, remaining } = await giftBudget(tx, plan.total, plan.recipients.length);
         const saved = typeof tx.getMany === "function"
           ? await tx.getMany("AuraWallets", plan.recipients) : null;
         const held = typeof tx.reservedTotals === "function"
@@ -223,11 +208,9 @@ export function createAuraEngine(
           for (const row of updated) await tx.put("AuraWallets", row);
           for (const row of receipts) await tx.put("AuraLedger", row);
         }
-        budget.total += plan.total;
-        await tx.put("AuraLimits", budget);
         await tx.put("AuraSettings", { ...preview, state: "confirmed", receipt, updatedAt: now() });
         return { count: plan.recipients.length, reward: plan.amount,
-          total: plan.total, remaining: remaining - plan.total, receipt };
+          total: plan.total, unlimited: true, remaining: null, receipt };
       }),
 
     profile: async (id) => {
@@ -321,17 +304,6 @@ export function createAuraEngine(
         if (owned(target))
           throw new AuraUserError("The owner already has unlimited Aura.");
         const n = amountValue(value);
-        const budgetId = key("gift-budget", dayKey(now()));
-        const budget = (await tx.get("AuraLimits", budgetId)) || {
-          _id: budgetId,
-          total: 0,
-        };
-        if (budget.total + n > 500000)
-          throw new AuraUserError(
-            "The combined owner gift/coupon budget is 500,000 Aura per Lagos day.",
-          );
-        budget.total += n;
-        await tx.put("AuraLimits", budget);
         const recipient =
           (await tx.get("AuraWallets", target)) || fresh(target);
         await prepareWallet(tx, recipient);
@@ -801,15 +773,6 @@ export function createAuraEngine(
         if (!owned(actor))
           throw new AuraUserError("Only the creator can issue coupons.");
         const n = amountValue(value);
-        const id = key("gift-budget", dayKey(now()));
-        const budget = (await tx.get("AuraLimits", id)) || {
-          _id: id,
-          total: 0,
-        };
-        if (budget.total + n > 500000)
-          throw new AuraUserError("Daily gift/coupon budget exceeded.");
-        budget.total += n;
-        await tx.put("AuraLimits", budget);
         const code = randomBytes(8).toString("hex").toUpperCase();
         await tx.put("AuraCoupons", {
           _id: key("coupon", event),

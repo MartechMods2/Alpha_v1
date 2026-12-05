@@ -104,23 +104,24 @@ test("daily streak bonus and missed days behave predictably", async () => {
   await e.daily(a);
   assert.equal((await e.profile(a)).streak, 1);
 });
-test("only primary creator gifts and combined daily coupon/gift budget is atomic", async () => {
+test("only primary creator can gift and create coupons without a daily budget", async () => {
   const { engine: e } = setup();
   await assert.rejects(e.gift(a, b, 20, "bad"), /creator/);
   const r = await Promise.allSettled([
     e.gift(owner, a, 300000, "1"),
     e.createCoupon(owner, 300000, "2"),
   ]);
-  assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
+  assert.equal(r.filter((x) => x.status === "fulfilled").length, 2);
+  await assert.rejects(e.createCoupon(a, 1, "not-owner"), /creator/);
   assert.equal((await e.profile(a)).balance, 300000);
 });
-test("daily gift budget resets at Lagos midnight", async () => {
+test("owner gifts remain unlimited before and after Lagos midnight", async () => {
   const { engine: e, advance } = setup();
   await e.gift(owner, a, 500000, "1");
-  await assert.rejects(e.gift(owner, a, 1, "2"), /budget/);
+  await e.gift(owner, a, 1, "2");
   advance(1);
   await e.gift(owner, a, 1, "3");
-  assert.equal((await e.profile(a)).balance, 500001);
+  assert.equal((await e.profile(a)).balance, 500002);
 });
 test("one coupon has one winner across simultaneous claims and cannot be guessed or reused", async () => {
   const { engine: e } = setup();
