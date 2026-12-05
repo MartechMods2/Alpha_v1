@@ -66,7 +66,7 @@
     "twitter-api-v2": "^1.31.0",
     "urban-dictionary": "github:jacktheboss220/urban-dictionary",
     "ws": "^8.23.0",
-    "youtube-dl-exec": "^3.1.19",
+    "youtube-dl-exec": "^3.1.20",
     "yt-search": "^2.13.1",
     "sharp": "0.35.5"
   },
