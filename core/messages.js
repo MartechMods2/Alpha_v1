@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { maybeSendNewYearGreeting } from "../utils/newYearRuntime.js";
 import { BoundedTtlMap } from "../utils/boundedTtlMap.js";
 import { groupTagAll } from "../commands/group/admins/tagall.js";
 import { handlePassiveCommunityMessage } from "../utils/passiveCommunity.js";
@@ -381,6 +382,14 @@ const getCommand = async (sock, msg, cache) => {
 		}
 		// Unknown service messages have now passed moderation and need no command processing.
 		if (!types.includes(type)) return;
+		// Seasonal greetings never bypass moderation, disabled groups or self-message guards.
+		if (!msg.key.fromMe && (!isGroup || groupData?.isBotOn === true) &&
+			(type === "conversation" || type === "extendedTextMessage")) {
+			await maybeSendNewYearGreeting({
+				sock, chatJid: from, groupEnabled: !isGroup || groupData?.isBotOn === true,
+				fromMe: msg.key.fromMe, sendMessage: sendMessageWTyping,
+			}).catch(() => {});
+		}
 		if (!isCmd && type === "stickerMessage") {
 			const digest = m.stickerMessage?.fileSha256;
 			if (isGroup && isOwner && groupData?.isBotOn === true && digest instanceof Uint8Array &&
